@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>裂隙寻晶 · Rift Quarry</title>
+    <link rel="icon" href="data:," />
+    <script type="module" src="/src/main.ts"></script>
+  </head>
+  <body>
+    <div id="gallery"></div>
+    <canvas id="world" aria-label="裂隙寻晶 3D 视图"></canvas>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 56 60" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+          <path d="M28 2 50 15v28L28 57 6 43V15Z" stroke-width="1.2" />
+          <path d="m28 10 7 11-2 17-5 9-5-9-2-17Z" fill="currentColor" opacity=".19" />
+          <path
+            d="m28 10 7 11-2 17-5 9-5-9-2-17Zm-7 11 7 5 7-5m-7 5v21M20 28l-8-4 3 12 9 7m12-15 8-4-3 12-9 7"
+          />
+          <path
+            d="m42 10 1.5 4.5L48 16l-4.5 1.5L42 22l-1.5-4.5L36 16l4.5-1.5Z"
+            fill="currentColor"
+            stroke="none"
+          />
+        </svg>
+        <div>
+          <h1>裂隙寻晶</h1>
+          <small>RIFT QUARRY</small>
+        </div>
+      </div>
+      <nav id="tabs" aria-label="藏品分类">
+        <button id="gems" class="selected">主角宝石</button><button id="tools">手套与工具</button>
+        <button id="beacon">星阵信标</button>
+      </nav>
+      <div id="perf" aria-label="实时性能">
+        <span><b>–</b>FPS</span><span><b>–</b>DrawCalls</span><span><b>–</b>Triangles</span
+        ><strong>采样中</strong>
+      </div>
+    </header>
+    <aside id="journey">
+      <div class="summary">
+        <span id="act">第一幕</span><span id="count">宝石 00</span><span id="level">工具 I</span>
+      </div>
+      <p id="guide" role="status"></p>
+      <button id="reset">重置存档</button>
+    </aside>
+    <main id="intro">
+      <div class="compass">✦</div>
+      <h2>在墙上画一个圈</h2>
+      <p>按住鼠标左键，沿光点画出你的第一道裂隙</p>
+    </main>
+    <div id="notice" role="status"></div>
+    <footer>
+      <div id="biome">
+        <i></i>
+        <div><small id="english">SUNLIT CANYON</small><span id="chinese">晨曦冰晶明窟</span></div>
+      </div>
+      <div class="bar" id="sim-controls">
+        <span
+          ><svg
+            width="16"
+            height="20"
+            viewBox="0 0 16 20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.3"
+          >
+            <rect x="1" y="1" width="14" height="18" rx="7" />
+            <path d="M8 1v7H1M8 8h7" />
+            <path d="M2 7Q2 2 7 2v5Z" fill="currentColor" /></svg
+          >画圈</span
+        >
+        <span><kbd>F</kbd>敲矿</span><span><kbd>E</kbd>吸宝</span><span><kbd>V</kbd>赏玩</span>
+        <span><kbd>D</kbd>轻按信标</span><span><kbd>WASD</kbd>按住探头</span>
+        <button id="change"><kbd>B</kbd>换景</button>
+        <button id="enter">进入 MR</button>
+      </div>
+      <div class="bar" id="review">
+        <span>拖动旋转</span><span>点选放大</span><button id="form">查看单颗</button
+        ><button id="back">返回全览</button>
+      </div>
+      <a id="link" href="?showcase=1">资产陈列室 <em>↗</em></a>
+    </footer>
+  </body>
+</html>

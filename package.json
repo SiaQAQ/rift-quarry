@@ -1,0 +1,29 @@
+{
+  "name": "rift-quarry",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "vite build",
+    "audit:assets": "node scripts/audit-assets.mjs",
+    "capture": "node scripts/capture.mjs"
+  },
+  "dependencies": {
+    "three": "~0.180.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/node-forge": "^1.3.14",
+    "@types/three": "~0.180.0",
+    "@types/webxr": "^0.5.22",
+    "@vitejs/plugin-basic-ssl": "^2.1.0",
+    "node-forge": "^1.4.5",
+    "playwright-core": "^1.55.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.2.0",
+    "vitest": "^4.0.0"
+  }
+}

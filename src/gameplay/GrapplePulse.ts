@@ -1,0 +1,193 @@
+import * as T from 'three'
+import { GEM_IDS, type GemId, type ToolTier } from '../types/contracts'
+
+export const AIM_COSINE = Math.cos((12 * Math.PI) / 180)
+export const FLOOR_LIMIT = 0.16
+export const LOOT_CAPACITY = 64
+export class LooseGem {
+  active = false
+  gemId: GemId = GEM_IDS[0]!
+  readonly position = new T.Vector3()
+  readonly start = new T.Vector3()
+  readonly gate = new T.Vector3()
+  readonly home = new T.Vector3()
+  readonly from = new T.Vector3()
+  age = 0
+  flight = 0
+  pull = 0
+  lane = -1
+  highlight = 0
+  phase = 0
+  size = 0.083
+}
+export type CollectionListener = (id: GemId, chain: number, at: T.Vector3) => void
+
+// Aim helpers use the direction of a normalized world-space controller ray.
+// No raycaster intersections, mesh allocations or per-target sorting.
+export function insideCone(ray: T.Ray, point: T.Vector3) {
+  const x = point.x - ray.origin.x,
+    y = point.y - ray.origin.y,
+    z = point.z - ray.origin.z
+  const forward = x * ray.direction.x + y * ray.direction.y + z * ray.direction.z
+  return forward > 0 && forward * forward + 1e-12 >= (x * x + y * y + z * z) * AIM_COSINE * AIM_COSINE
+}
+export class GrapplePulse {
+  readonly loot = Array.from({ length: LOOT_CAPACITY }, () => new LooseGem())
+  readonly links: (LooseGem | null)[] = [null, null, null]
+  private side = new T.Vector3()
+  private up = new T.Vector3()
+  private offset = new T.Vector3()
+  private chain = 0
+  private idle = 0
+  private sequence = 0
+  activeCount = 0
+  pulling = 0
+  onCollect: CollectionListener | null = null
+
+  reset() {
+    for (let i = 0; i < this.loot.length; i++) this.loot[i]!.active = false
+    this.links.fill(null)
+    this.activeCount = this.pulling = this.chain = this.idle = 0
+  }
+  release() {
+    for (let i = 0; i < 3; i++) {
+      const g = this.links[i]
+      if (!g) continue
+      g.lane = -1
+      g.home.copy(g.position)
+      g.age = g.flight + 1
+      this.links[i] = null
+    }
+    this.pulling = 0
+  }
+  get available() {
+    return LOOT_CAPACITY - this.activeCount
+  }
+  // The first half of the trajectory passes through the aperture. The second
+  // half fans out in front of it. All loot lives in the foreground scene.
+  scatter(id: GemId, from: T.Vector3, center: T.Vector3, normal: T.Vector3, radius: number, count: number) {
+    this.side.set(normal.z, 0, -normal.x)
+    if (this.side.lengthSq() < 0.001) this.side.set(1, 0, 0)
+    this.side.normalize()
+    this.up.crossVectors(normal, this.side).normalize()
+    this.offset.subVectors(from, center)
+    const depth = -normal.dot(this.offset)
+    this.offset.addScaledVector(normal, depth).multiplyScalar(1 / (1 + Math.max(0, depth) * 0.63))
+    this.offset.clampLength(0, 0.66 * radius)
+    let added = 0
+    const phase = this.sequence++ * 2.39
+    for (let i = 0; i < this.loot.length && added < count; i++) {
+      const g = this.loot[i]!
+      if (g.active) continue
+      const angle = phase + (added * 2 * Math.PI) / count
+      const spread = T.MathUtils.clamp(radius * 0.32, 0.16, 0.34)
+      g.active = true
+      g.gemId = id
+      g.age = g.pull = g.highlight = 0
+      g.lane = -1
+      g.phase = angle
+      g.size = 0.088 + 0.018 * Math.sin(i * 17 + 0.18)
+      g.flight = 0.59 + 0.05 * added
+      g.start.copy(from)
+      g.position.copy(from)
+      g.position.y = Math.max(FLOOR_LIMIT, g.position.y)
+      g.gate
+        .copy(center)
+        .add(this.offset)
+        .addScaledVector(this.side, Math.cos(angle) * radius * 0.11)
+        .addScaledVector(this.up, Math.sin(angle) * radius * 0.07)
+      g.home
+        .copy(center)
+        .addScaledVector(this.offset, 0.8)
+        .addScaledVector(normal, 0.3 + 0.12 * (1 + Math.cos(angle * 2)))
+        .addScaledVector(this.side, Math.cos(angle) * spread)
+        .addScaledVector(this.up, 0.075 + Math.sin(angle) * spread * 0.76)
+      g.home.y = Math.max(FLOOR_LIMIT + 0.08, g.home.y)
+      this.activeCount++
+      added++
+    }
+    return added
+  }
+  aim(ray: T.Ray) {
+    let result: LooseGem | null = null,
+      best = -Infinity
+    for (let i = 0; i < this.loot.length; i++) {
+      const g = this.loot[i]!
+      if (!g.active || g.lane !== -1 || g.age < g.flight * 0.42 || !insideCone(ray, g.position)) continue
+      this.offset.subVectors(g.position, ray.origin)
+      const score = this.offset.dot(ray.direction) / this.offset.length() - 0.001 * this.offset.length()
+      if (score > best) {
+        best = score
+        result = g
+      }
+    }
+    return result
+  }
+  update(
+    dt: number,
+    ray: T.Ray | null,
+    hand: T.Vector3,
+    held: boolean,
+    tier: ToolTier,
+    other: T.Ray | null = null,
+  ) {
+    if (held && ray) {
+      for (let i = 0; i < (tier === 1 ? 1 : 3); i++) {
+        if (this.links[i]) continue
+        const g = this.aim(ray)
+        if (!g) break
+        g.lane = i
+        g.pull = -i * 0.055
+        g.from.copy(g.position)
+        this.links[i] = g
+        this.pulling++
+      }
+    }
+    const l = ray ? this.aim(ray) : null,
+      r = other ? this.aim(other) : null
+    this.idle += dt
+    if (this.idle > 1.3 && !this.pulling) this.chain = 0
+    for (let i = 0; i < this.loot.length; i++) {
+      const g = this.loot[i]!
+      if (!g.active) continue
+      g.age += dt
+      g.highlight = T.MathUtils.damp(g.highlight, g === l || g === r || g.lane >= 0 ? 1 : 0, 12, dt)
+      if (g.lane >= 0) {
+        g.pull += dt
+        const t = T.MathUtils.clamp(g.pull / (tier === 2 ? 0.41 : 0.52), 0, 1),
+          p = t * t * (3 - 2 * t)
+        g.position.lerpVectors(g.from, hand, p)
+        g.position.y += Math.sin(Math.PI * t) * (0.12 + 0.037 * g.lane)
+        g.position.x += Math.sin(Math.PI * t) * 0.052 * (g.lane - 1)
+        if (t >= 1) {
+          this.links[g.lane] = null
+          g.active = false
+          g.lane = -1
+          this.pulling--
+          this.activeCount--
+          this.idle = 0
+          this.onCollect?.(g.gemId, this.chain++, g.position)
+          continue
+        }
+      } else if (g.age < g.flight) {
+        const t = g.age / g.flight
+        if (t < 0.42) {
+          const q = t / 0.42
+          g.position.lerpVectors(g.start, g.gate, q)
+          g.position.y += 0.045 * 4 * q * (1 - q)
+        } else {
+          const q = (t - 0.42) / 0.58
+          g.position.lerpVectors(g.gate, g.home, 1 - (1 - q) * (1 - q))
+          g.position.y += 0.16 * 4 * q * (1 - q)
+        }
+      } else {
+        const t = g.age - g.flight
+        g.position.copy(g.home)
+        g.position.y += (1 - Math.exp(-4 * t)) * 0.033 * Math.sin(g.phase + t * 2.18)
+        g.position.x += 0.018 * Math.sin(t * 1.63 + g.phase) * (1 - Math.exp(-3 * t))
+      }
+      if (g.position.y < FLOOR_LIMIT)
+        g.position.y = FLOOR_LIMIT + Math.min(0.07, (FLOOR_LIMIT - g.position.y) * 0.24)
+    }
+  }
+}

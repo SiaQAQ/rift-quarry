@@ -1,0 +1,2 @@
+# Preserve exact byte-for-byte SHA-256 of frozen M0 contract across Windows & Linux CI
+src/types/contracts.ts -text
