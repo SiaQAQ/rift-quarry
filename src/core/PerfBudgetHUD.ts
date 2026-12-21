@@ -34,7 +34,7 @@ export class PerfBudgetHUD {
   private ctx = document.createElement('canvas').getContext('2d')!
   private map = new T.CanvasTexture(this.ctx.canvas)
   readonly xrPanel = new T.Mesh(
-    new T.PlaneGeometry(0.39, 0.124),
+    new T.PlaneGeometry(0.59, 0.188),
     new T.MeshBasicMaterial({ map: this.map, transparent: true, depthTest: false, depthWrite: false }),
   )
   constructor() {
@@ -44,7 +44,7 @@ export class PerfBudgetHUD {
     this.map.generateMipmaps = false
     this.map.minFilter = T.LinearFilter
     this.xrPanel.renderOrder = 3
-    this.xrPanel.position.set(0.3, 0.34, -0.94)
+
     this.xrPanel.visible = false
     window.setInterval(() => this.publish(), 500)
     window.setInterval(() => this.display(), 100)
@@ -99,7 +99,7 @@ export class PerfBudgetHUD {
         '     工具 ' +
         state?.grappleTier +
         ' 级    ' +
-        (document.body.classList.contains('night') ? '矿道预览' : '手动探索'),
+        (game?.location ?? '手动探索'),
       15,
       57,
       482,
@@ -108,8 +108,15 @@ export class PerfBudgetHUD {
     g.fillText(game?.guide(true) ?? '', 15, 88, 482)
     g.font = '18px sans-serif'
     g.fillStyle = '#cedfe0'
-    g.fillText('右扳机画圈或点徽记   ·   右侧握轻挥敲矿', 15, 120, 482)
-    g.fillText('左扳机吸宝   ·   左侧握赏玩   ·   左手 X 换景', 15, 148, 482)
+    g.fillText(
+      state?.hammerTier === 2
+        ? '右握画圈  ·  右扳机蓄力挥锤、快甩或点徽记'
+        : '右握画圈   ·   右扳机挥锤、快甩或点徽记',
+      15,
+      120,
+      482,
+    )
+    g.fillText('左扳机吸宝或射击   ·   左握赏玩   ·   X 换景', 15, 148, 482)
     this.map.needsUpdate = true
   }
   private display() {
@@ -119,7 +126,9 @@ export class PerfBudgetHUD {
       setText(this.chapter, '第' + '一二三四'[state.currentAct - 1] + '幕')
       setText(this.count, '宝石 ' + String(game.inventory).padStart(2, '0'))
       setText(this.level, state.grappleTier === 1 ? '工具 Ⅰ' : '工具 Ⅱ')
-      setText(this.guide, game.guide(false) + (game.saved ? '' : ' · 仅本局保存'))
+      const tool = document.querySelector('#strikeVerb')
+      if (tool) setText(tool, state.hammerTier === 2 ? '长按蓄力' : '敲矿')
+      setText(this.guide, game.guide(false, document.body.dataset.view) + (game.saved ? '' : ' · 仅本局保存'))
       const data = this.ui.dataset
       if (data.pull !== String(game.pullCount)) data.pull = String(game.pullCount)
       if (data.drops !== String(game.available)) data.drops = String(game.available)

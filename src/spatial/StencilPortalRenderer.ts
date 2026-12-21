@@ -2,6 +2,7 @@ import * as T from 'three'
 import type { BiomeId, IPortalRenderer, PortalDescriptor, SurfaceKind } from '../types/contracts'
 import { cavern } from '../assets/Cavern'
 import { DeskBeacon } from '../assets/DeskBeacon'
+import { classify } from './FreehandCircleRecognizer'
 import { clipCave, portalMask, PortalStencilRimShader } from '../shaders/PortalStencilRimShader'
 
 const forward = new T.Vector3(0, 0, 1)
@@ -11,20 +12,35 @@ export class StencilPortalRenderer implements IPortalRenderer {
   readonly root = new T.Group()
   private day = cavern('sunlit_canyon')
   private night = cavern('twilight_mine')
+  private shaft = cavern('misty_shaft')
+  private dome = cavern('starlight_dome')
+  private active = this.day
+  private grand = { value: 0 }
+  private ready = false
+  private lastWall: Active | null = null
   private width = { value: 0.08 }
   private ice = { value: 0 }
   private portal: Active | null = null
   private desk: Active | null = null
   readonly beacon = new DeskBeacon()
   get gallery() {
-    return this.day.visible ? this.day : this.night
+    return this.active
   }
   private normal = new T.Vector3()
 
   constructor(scene: T.Scene) {
-    this.day.traverse(clipCave)
-    this.night.traverse(clipCave)
-    this.root.add(portalMask(this.width), this.day, this.night, PortalStencilRimShader(this.width, this.ice))
+    for (const gallery of [this.day, this.night, this.shaft, this.dome]) {
+      gallery.traverse(clipCave)
+      gallery.visible = gallery === this.active
+    }
+    this.root.add(
+      portalMask(this.width),
+      this.day,
+      this.night,
+      PortalStencilRimShader(this.width, this.ice, this.grand),
+      this.shaft,
+      this.dome,
+    )
     this.root.visible = this.beacon.root.visible = false
     scene.add(this.root, this.beacon.root)
   }
@@ -34,26 +50,71 @@ export class StencilPortalRenderer implements IPortalRenderer {
     node.position.fromArray(d.center)
     this.normal.fromArray(d.normal).normalize()
     node.quaternion.setFromUnitVectors(forward, this.normal)
-    if (d.surfaceKind === 'wall') {
+    // Keep local +Z exactly on the fitted normal. For near-vertical
+    // openings stabilize the roll so rock shelves stay level.
+    if (d.surfaceKind === 'wall' && Math.abs(this.normal.y) < 0.86)
       node.lookAt(this.normal.add(node.position))
-    }
     node.visible = true
     if (desk) {
       this.desk = { ...d, openProgress: 1 }
       node.quaternion.setFromUnitVectors(node.up, this.normal)
       node.scale.setScalar(T.MathUtils.clamp(d.radius, 0.19, 0.46))
     } else {
-      this.portal = { ...d }
+      this.portal = { ...d, isGrandStarGate: d.surfaceKind === 'wall' && (this.ready || d.isGrandStarGate) }
+      // Locked horizontal surfaces borrow the first gallery. They must not
+      // overwrite the remembered physical wall the user returns to later.
+      if (d.surfaceKind === 'wall' && classify(d.normal[1], d.center[1], 1.65) === 'wall')
+        this.lastWall = this.portal
+      this.grand.value = this.portal.isGrandStarGate ? 1 : 0
       this.setActiveBiome(d.biome)
       this.update(0, 0)
     }
   }
+  setGrandReady(ready: boolean) {
+    this.ready = ready
+    if (this.lastWall) this.lastWall.isGrandStarGate = ready
+  }
+  wallInView(eye: T.Vector3, view: T.Vector3) {
+    return (
+      !!this.lastWall && this.normal.fromArray(this.lastWall.center).sub(eye).normalize().dot(view) > 0.83
+    )
+  }
+  restoreWall() {
+    const d = this.lastWall
+    if (!d || this.portal === d) return false
+    this.portal = d
+    d.openProgress = 0
+    this.root.position.fromArray(d.center)
+    this.normal.fromArray(d.normal).normalize()
+    this.root.quaternion.setFromUnitVectors(forward, this.normal)
+    if (Math.abs(this.normal.y) < 0.86) this.root.lookAt(this.normal.add(this.root.position))
+    this.root.visible = true
+    this.grand.value = +d.isGrandStarGate
+    this.setActiveBiome(d.biome)
+    this.update(0, 0)
+    return true
+  }
   setActiveBiome(id: BiomeId) {
-    this.ice.value = id === 'twilight_mine' ? 1 : 0
-    this.day.visible = !this.ice.value
-    this.night.visible = !this.day.visible
+    if (id === 'crystal_cathedral') return
+    if (id === 'sunlit_canyon' || id === 'twilight_mine') {
+      if (this.lastWall) this.lastWall.biome = id
+      if (this.desk) this.desk.biome = id
+      if (this.portal && this.portal.surfaceKind !== 'wall') return
+    }
+    this.ice.value = id === 'twilight_mine' || id === 'starlight_dome' ? 1 : 0
+    this.active =
+      id === 'misty_shaft'
+        ? this.shaft
+        : id === 'starlight_dome'
+          ? this.dome
+          : id === 'twilight_mine'
+            ? this.night
+            : this.day
+    this.day.visible = this.active === this.day
+    this.night.visible = this.active === this.night
+    this.shaft.visible = this.active === this.shaft
+    this.dome.visible = this.active === this.dome
     if (this.portal) this.portal.biome = id
-    if (this.desk) this.desk.biome = id
   }
   getActiveCavePortal() {
     return this.portal
@@ -66,7 +127,7 @@ export class StencilPortalRenderer implements IPortalRenderer {
       this.desk = null
       this.beacon.root.visible = false
     } else if (this.portal?.surfaceKind === kind) {
-      this.portal = null
+      this.portal = this.lastWall = null
       this.root.visible = false
     }
   }
@@ -74,7 +135,13 @@ export class StencilPortalRenderer implements IPortalRenderer {
     const d = this.portal
     if (!d) return
     d.openProgress = T.MathUtils.clamp(d.openProgress + dt * 1.95, 0, 1)
-    const radius = Math.max(0.001, d.radius * (1 - (1 - d.openProgress) ** 3))
+    this.grand.value = T.MathUtils.damp(this.grand.value, d.isGrandStarGate ? 1 : 0, 4, dt)
+    const size = T.MathUtils.lerp(
+      d.radius,
+      Math.max(d.radius, Math.min(1.35, d.radius * 1.35 + 0.07)),
+      this.grand.value,
+    )
+    const radius = Math.max(0.001, size * (1 - (1 - d.openProgress) ** 3))
     this.width.value = Math.min(0.45, 0.082 / radius)
     this.root.scale.setScalar(radius)
   }

@@ -11,6 +11,9 @@ export class Stroke {
     new T.MeshBasicMaterial({ color: 0xffe6a3 }),
   )
   private data = new T.BufferAttribute(new Float32Array(1024 * 3), 3).setUsage(T.DynamicDrawUsage)
+  private direct = new Float32Array(1024 * 3)
+  private first = new T.Vector3()
+  private physicalPreview = false
   private trail = new T.Points(
     new T.BufferGeometry(),
     new T.PointsMaterial({ color: 0xffde90, size: 0.026, transparent: true, opacity: 0.94 }),
@@ -50,41 +53,66 @@ export class Stroke {
     this.cursor.visible = false
     scene.add(this.guide, this.trail, this.cursor)
   }
-  begin(p: T.Vector3) {
+  begin(p: T.Vector3, tip?: T.Vector3) {
+    this.physicalPreview = false
+    if (tip) this.first.copy(tip)
     this.active = true
     this.index = 0
     this.fade = 1
     this.fit.beginStroke(p.toArray(this.point))
-    this.add(p)
+    this.add(p, tip)
   }
-  add(p: T.Vector3) {
+  add(p: T.Vector3, tip?: T.Vector3) {
     if (!this.active) return
     this.fit.appendPoint(p.toArray(this.point))
-    this.data.setXYZ(this.index++ % 1024, p.x, p.y, p.z)
+    const slot = this.index++ % 1024
+    if (tip) {
+      tip.toArray(this.direct, slot * 3)
+      // A tiny wrist gesture paints at a distance. As a physical loop grows,
+      // bring its entire recorded trail back onto the real brush trajectory.
+      if (!this.physicalPreview && tip.distanceToSquared(this.first) > 0.24 * 0.24) {
+        this.physicalPreview = true
+        this.data.array.set(this.direct)
+      }
+      if (this.physicalPreview) {
+        p = tip
+        this.cursor.position.copy(p)
+      }
+    }
+    this.data.setXYZ(slot, p.x, p.y, p.z)
     this.trail.geometry.setDrawRange(0, Math.min(this.index, 1024))
     this.data.needsUpdate = true
   }
-  finish(viewer: T.Vector3, snap?: (r: CircleGestureResult) => CircleGestureResult) {
+  finish(
+    viewer: T.Vector3,
+    snap?: (r: CircleGestureResult) => CircleGestureResult,
+    physical?: CircleGestureResult,
+  ) {
     if (!this.active) return
     const eye: Vec3Tuple = viewer.toArray(this.point)
-    const result = this.fit.finishStroke(viewer.y, eye)
+    const distant = this.fit.finishStroke(viewer.y, eye)
+    const result = physical?.accepted ? physical : distant
     this.active = false
     if (!result.accepted) return
-    const hit = snap ? snap(result) : result
-    if (this.game && !this.game.allow(hit.surfaceKind)) return
+    const hit = snap && !physical?.accepted ? snap(result) : result
+    // Permissions choose the contents only. A successful fit always opens
+    // in the exact plane that was drawn, including a locked floor or dome.
+    const locked = !!this.game && !this.game.engine.canOpenSurface(hit.surfaceKind)
+    const surface = locked ? 'wall' : hit.surfaceKind
     this.portals.openPortal({
       id: 'rift-' + ++this.sequence,
-      biome: this.theme,
+      biome: surface === 'floor' ? 'misty_shaft' : surface === 'ceiling' ? 'starlight_dome' : this.theme,
       center: hit.center,
       normal: hit.normal,
-      surfaceKind: hit.surfaceKind,
+      surfaceKind: surface,
       radius: hit.radius,
       openProgress: 0,
       isGrandStarGate: false,
     })
     this.fade = 0
-    if (hit.surfaceKind !== 'desk') this.guide.visible = false
-    this.game?.opened(hit.surfaceKind, viewer)
+    if (surface !== 'desk') this.guide.visible = false
+    this.game?.opened(surface, viewer)
+    if (locked) this.game?.allow(hit.surfaceKind)
     this.onChange()
   }
   cancel() {

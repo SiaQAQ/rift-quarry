@@ -1,6 +1,8 @@
 import * as T from 'three'
 import { hands } from '../assets/Equipment'
 import type { CircleGestureResult, XRSessionModeState, IPortalRenderer } from '../types/contracts'
+import { WorldHintAnchor } from './WorldHintAnchor'
+import { FreehandCircleRecognizer } from '../spatial/FreehandCircleRecognizer'
 import { Stroke } from '../spatial/Stroke'
 import { DesktopSimulator } from '../sim/DesktopSimulator'
 import { PerfBudgetHUD } from './PerfBudgetHUD'
@@ -23,13 +25,20 @@ export class WebXRSessionManager {
   private nextPulse = 0
   private leftRay = new T.Ray()
   private rightRay = new T.Ray()
-  private rightGrip = false
+  private trigger = false
   private leftGrip = false
   private pull = false
   private xDown = false
   private badgeSource: XRInputSource | null = null
   private source: XRInputSource | null = null
   private placeGuide = false
+  private tag: WorldHintAnchor
+  private reach = 1.55
+  private free = new FreehandCircleRecognizer()
+  private direct = new T.Vector3()
+  private sample: [number, number, number] = [0, 0, 0]
+  private eyeSample: [number, number, number] = [0, 0, 0]
+  private indexAxis = new T.Vector3(0, 1, 0)
 
   constructor(
     private renderer: T.WebGLRenderer,
@@ -43,7 +52,8 @@ export class WebXRSessionManager {
     renderer.xr.enabled = true
     renderer.xr.setReferenceSpaceType('local-floor')
     scene.add(this.camera, this.left.root, this.right.root)
-    this.camera.add(hud.xrPanel)
+    scene.add(hud.xrPanel)
+    this.tag = new WorldHintAnchor(hud.xrPanel)
     this.left.root.visible = this.right.root.visible = false
     this.left.root.scale.setScalar(0.87)
     this.right.root.scale.setScalar(0.87)
@@ -86,9 +96,11 @@ export class WebXRSessionManager {
   }
   private reset() {
     this.stroke.cancel()
+    this.tag.reset()
+    this.free.reset()
     this.source = null
     this.badgeSource = null
-    this.leftGrip = this.rightGrip = this.pull = this.xDown = false
+    this.leftGrip = this.trigger = this.pull = this.xDown = false
     this.game?.feedback.setController('left', null)
     this.game?.feedback.setController('right', null)
     this.game?.resetRoom()
@@ -158,8 +170,14 @@ export class WebXRSessionManager {
     }
   }
   private project() {
-    if (!this.ray.intersectPlane(this.plane, this.target) || this.target.distanceToSquared(this.viewer) > 36)
-      return false
+    // Without a measured surface, the brush follows a 3D point in front of
+    // the controller. No horizontal or vertical normal is imposed on the fit.
+    if (!this.candidate) this.ray.at(this.reach, this.target)
+    else if (
+      !this.ray.intersectPlane(this.plane, this.target) ||
+      this.target.distanceToSquared(this.viewer) > 36
+    )
+      this.ray.at(this.reach, this.target)
     this.stroke.cursor.position.copy(this.target)
     return true
   }
@@ -171,33 +189,49 @@ export class WebXRSessionManager {
       this.pull = true
       return
     }
-    if (source.handedness !== 'right' || !space || !this.aim(frame, source, space)) return
+    if (source.handedness !== 'right' || this.source || !space || !this.aim(frame, source, space)) return
     if (this.game?.portals.beacon.hitsBadge(this.ray)) {
       this.badgeSource = source
       return
     }
+    this.trigger = true
+  }
+  private squeeze = (event: XRInputSourceEvent) => {
+    const source = event.inputSource,
+      frame = event.frame,
+      space = this.renderer.xr.getReferenceSpace()
+    if (source.handedness === 'left') {
+      this.leftGrip = true
+      return
+    }
+    if (source.handedness !== 'right' || !space || !this.aim(frame, source, space)) return
+    this.badgeSource = null
+    this.trigger = false
     this.viewer.copy(this.camera.position)
     this.findPlane(frame, space)
     if (this.candidate) this.plane.copy(this.candidate)
-    else {
-      const dir = this.ray.direction
-      const n = new T.Vector3(-dir.x, 0, -dir.z).normalize()
-      const desk =
-        dir.y < -0.35 && dir.y > -0.84 && this.ray.origin.y > 0.56 && this.game?.engine.canOpenSurface('desk')
-      if (desk || Math.abs(dir.y) > 0.68) n.set(0, -Math.sign(dir.y), 0)
-      const reach = desk ? T.MathUtils.clamp((this.ray.origin.y - 0.84) / -dir.y, 0.26, 0.88) : 1.55
-      this.plane.setFromNormalAndCoplanarPoint(n, this.ray.at(reach, this.target))
-    }
+    const dip = -this.ray.direction.y
+    const desk = !this.candidate && dip > 0.49 && dip < 0.7 && this.game?.engine.canOpenSurface('desk')
+    this.reach = desk ? T.MathUtils.clamp((this.ray.origin.y - 0.8) / dip, 0.52, 0.96) : 1.55
+    // Track a second stroke at the physical brush for large arm circles.
+    // Tiny wrist-only sweeps use the distant projected stroke above.
+    this.free.beginStroke(this.ray.at(0.065, this.direct).toArray(this.sample))
     if (this.project()) {
       this.source = source
-      this.stroke.begin(this.target)
+      this.stroke.begin(this.target, this.direct)
       this.stroke.cursor.visible = true
     }
   }
+  private normalForSnap = new T.Vector3()
   private snap = (result: CircleGestureResult): CircleGestureResult => {
     const real = this.candidate,
       center = new T.Vector3(...result.center)
-    if (!real || Math.abs(real.distanceToPoint(center)) > 0.25) return result
+    if (
+      !real ||
+      Math.abs(real.distanceToPoint(center)) > 0.095 ||
+      real.normal.dot(this.normalForSnap.fromArray(result.normal)) < 0.994
+    )
+      return result
     real.projectPoint(center, center)
     return { ...result, center: center.toArray(), normal: real.normal.toArray(), snappedToPlane: true }
   }
@@ -206,6 +240,8 @@ export class WebXRSessionManager {
       this.pull = false
       return
     }
+    if (e.inputSource.handedness !== 'right') return
+    this.trigger = false
     if (e.inputSource === this.badgeSource) {
       this.badgeSource = null
       const space = this.renderer.xr.getReferenceSpace()
@@ -213,18 +249,20 @@ export class WebXRSessionManager {
         this.stroke.toggle()
       return
     }
+  }
+  private releaseGrip = (e: XRInputSourceEvent) => {
+    if (e.inputSource.handedness === 'left') {
+      this.leftGrip = false
+      return
+    }
     if (e.inputSource !== this.source) return
     this.source = null
-    this.stroke.finish(this.camera.position, this.snap)
+    const physical = this.free.finishStroke(
+      this.camera.position.y,
+      this.camera.position.toArray(this.eyeSample),
+    )
+    this.stroke.finish(this.camera.position, this.snap, physical)
     this.stroke.cursor.visible = false
-  }
-  private squeeze = (event: XRInputSourceEvent) => {
-    if (event.inputSource.handedness === 'left') this.leftGrip = true
-    if (event.inputSource.handedness === 'right') this.rightGrip = true
-  }
-  private releaseGrip = (event: XRInputSourceEvent) => {
-    if (event.inputSource.handedness === 'left') this.leftGrip = false
-    if (event.inputSource.handedness === 'right') this.rightGrip = false
   }
   update(frame: XRFrame, dt: number, t: number) {
     const space = this.renderer.xr.getReferenceSpace()
@@ -237,6 +275,7 @@ export class WebXRSessionManager {
       this.stroke.guide.position.y -= 0.12
       this.stroke.guide.lookAt(this.camera.position)
     }
+    if (this.camera.position.y > 0.1) this.tag.update(this.camera.position, this.camera.quaternion, dt)
     const inputs = frame.session.inputSources
     this.left.root.visible = this.right.root.visible = false
     let tracked = false,
@@ -255,7 +294,7 @@ export class WebXRSessionManager {
       hand.root.visible = true
       hand.root.position.copy(pose.transform.position)
       hand.root.quaternion.copy(pose.transform.orientation)
-      hand.root.rotateX(hand === this.left ? -1.35 : -0.42)
+      if (hand === this.left) hand.root.rotateX(-1.35)
       if (hand === this.left) {
         const x = buttons?.[4]?.pressed ?? false
         if (x && !this.xDown) this.stroke.toggle()
@@ -268,15 +307,19 @@ export class WebXRSessionManager {
         }
       } else {
         const drawing = this.source === input
-        swing = !drawing && (this.rightGrip || !!buttons?.[1]?.pressed)
+        swing = !drawing && !this.badgeSource && (this.trigger || !!buttons?.[0]?.pressed)
         const morph = hand.mitt.morphTargetInfluences!
         morph[1] = T.MathUtils.damp(morph[1]!, drawing ? 1 : 0, 16, dt)
         hand.tool.visible = morph[1]! < 0.45
         if (this.aim(frame, input, space)) {
           tracked = true
+          // The tip, grip and pointer all use the same forward ray.
+          hand.root.quaternion.copy(this.q)
+          hand.mitt.quaternion.setFromAxisAngle(this.indexAxis, -Math.PI * 0.5 * morph[1]!)
           this.rightRay.copy(this.ray)
           if (drawing && this.project()) {
-            this.stroke.add(this.target)
+            this.free.appendPoint(this.ray.at(0.065, this.direct).toArray(this.sample))
+            this.stroke.add(this.target, this.direct)
             if (t > this.nextPulse) {
               this.game?.feedback.pulseDrawStroke('right')
               this.nextPulse = t + 0.12
@@ -291,7 +334,8 @@ export class WebXRSessionManager {
     if (!tracked) {
       this.source = null
       this.badgeSource = null
-      this.rightGrip = false
+      this.trigger = false
+      this.free.reset()
       this.game?.feedback.setController('right', null)
       this.stroke.cancel()
     }
@@ -309,7 +353,10 @@ export class WebXRSessionManager {
       reel,
       grab,
       swing,
+      undefined,
+      this.camera,
     )
-    if (tracked && !this.source && this.game && this.game.mine.right >= 0) this.stroke.cursor.visible = false
+    if (tracked && !this.source && this.game && (this.game.mine.right >= 0 || swing))
+      this.stroke.cursor.visible = false
   }
 }

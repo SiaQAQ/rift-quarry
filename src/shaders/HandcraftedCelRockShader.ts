@@ -2,7 +2,10 @@ import * as T from 'three'
 import { PERF_BUDGETS, type BiomeId } from '../types/contracts'
 
 export type Theme = Extract<BiomeId, 'sunlit_canyon' | 'twilight_mine'>
+export type CaveTheme = Exclude<BiomeId, 'crystal_cathedral'>
 export const palettes = {
+  misty_shaft: { lit: 0x62787d, shadow: 0x334550, sun: 0xf2c88b, fog: 0x7b959c },
+  starlight_dome: { lit: 0x4c577a, shadow: 0x282e4a, sun: 0xa6d8f5, fog: 0x394266 },
   sunlit_canyon: { lit: 0x8ea4b2, shadow: 0x4e5d78, sun: 0xfff1d0, fog: 0xc6d8e4 },
   twilight_mine: { lit: 0x5d7382, shadow: 0x2f3d52, sun: 0xf5be72, fog: 0x475b70 },
 }
@@ -53,7 +56,7 @@ export function brushNoise() {
   return texture
 }
 
-export function HandcraftedCelRockShader(theme: Theme = 'sunlit_canyon', fog = false, opacity = 1) {
+export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog = false, opacity = 1) {
   const p = palettes[theme]
   return new T.ShaderMaterial({
     name: 'HandcraftedCelRockShader',
@@ -63,6 +66,8 @@ export function HandcraftedCelRockShader(theme: Theme = 'sunlit_canyon', fog = f
       brushNoise: { value: brushNoise() },
       uBrushStrength: { value: 0.06 },
       uOpacity: { value: opacity },
+      uCrystal: { value: 0 },
+      uTime: clock,
       uStrike: { value: 0 },
       uFitting: { value: 0 },
       uLightDir: { value: new T.Vector3(-0.49, 0.82, 0.34).normalize() },
@@ -93,7 +98,7 @@ export function HandcraftedCelRockShader(theme: Theme = 'sunlit_canyon', fog = f
         uLitColor=pigment;
         uShadowTint=shade;
         // Upgrade the bindings in place without adding a mesh or a material.
-        if((uFitting>0. && abs(position.y-.146)<.036)||
+        if((uFitting>0. && (abs(position.y-.146)<.036 || (position.y>.159 && abs(position.z)>.026)))||
            (uFitting<0. && abs(position.y-.118)<.016)){
           uLitColor=vec3(.99,.847,.48);
           uShadowTint=vec3(.66,.415,.194);
@@ -104,7 +109,7 @@ export function HandcraftedCelRockShader(theme: Theme = 'sunlit_canyon', fog = f
     fragmentShader: `
       uniform sampler2D brushNoise;
       uniform vec3 uLightDir, uRimColor, uFogColor;
-      uniform float uBrushStrength, uOpacity, uStrike;
+      uniform float uBrushStrength, uOpacity, uStrike,uCrystal,uTime;
       uniform vec2 uFogRange;
       varying vec3 vWorld, vWorldNormal, uLitColor, uShadowTint;
       varying float vVertexAO;
@@ -126,7 +131,17 @@ export function HandcraftedCelRockShader(theme: Theme = 'sunlit_canyon', fog = f
         float haze=smoothstep(uFogRange.x,uFogRange.y,length(cameraPosition-vWorld));
         float L=.5*(max(max(col.r,col.g),col.b)+min(min(col.r,col.g),col.b));
         col+=max(.16-L,0.);
-        if(uStrike>0.)col=mix(col,vec3(1.,.959,.74),uStrike*(.3+.32*cos(vPaint.x*97.+uStrike*11.)));
+        if(abs(uCrystal)>.5){
+          vec3 warm=vec3(1.,.824,.416), cold=vec3(.39,.958,.988);
+          vec3 tint=uCrystal>0.?warm:cold;
+          if(abs(uCrystal)>1.5){
+            float veins=sin(vPaint.y*139.+3.7*sin(vPaint.x*80.)+uTime*1.72);
+            float etch=exp(-abs(veins)*14.);
+            col=mix(col,tint,.21+etch*.62);
+          }
+          float wave=.52+.28*cos(vPaint.x*94.+uStrike*10.);
+          col=mix(col,tint*.55+vec3(.47),uStrike*(wave+.17));
+        }
         gl_FragColor=vec4(vVertexAO<0.?uLitColor:mix(col,uFogColor,haze),uOpacity);
         ${output}
       }

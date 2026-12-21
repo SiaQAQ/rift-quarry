@@ -56,15 +56,28 @@ try {
   for (const id of GEM_IDS) check(id + ' cluster', triangles(new Gems().cluster(id).build()), 600)
   const { StencilPortalRenderer } = await load('spatial/StencilPortalRenderer')
   const { HarvestEffects } = await load('gameplay/HarvestEffects')
+  const { CritterSwarm, BAT_COUNT, SPIDER_COUNT } = await load('gameplay/CritterSwarm')
+  const { INK_CAPACITY } = await load('gameplay/ImpactBatch')
   const { Stroke } = await load('spatial/Stroke')
   const { Scene, Mesh, PlaneGeometry } = await import('three')
   const scene = new Scene()
   const portals = new StencilPortalRenderer(scene)
   const left = hands('left'),
     right = hands('right')
-  const fx = new HarvestEffects()
+  const fx = new HarvestEffects(),
+    swarm = new CritterSwarm()
+  swarm.root.visible = true
+  scene.add(swarm.root)
+  check('crystal_bat', triangles(swarm.bats) / BAT_COUNT, 420)
+  check('crystal_spider', triangles(swarm.spiders) / SPIDER_COUNT, 420)
+  check('full creature wave', swarm.root.children.length, 2, 'instanced draws')
+  check('hammer T2', triangles(hammer(2)), 750)
+  check('grapple T2', triangles(grapple(false, 2)), 850)
+  assert.equal(triangles(fx.wave), INK_CAPACITY * 2)
+  assert.equal(swarm.bats.count, BAT_COUNT)
+  assert.equal(swarm.spiders.count, SPIDER_COUNT)
   const stroke = new Stroke(scene, portals, () => {})
-  const hud = new Mesh(new PlaneGeometry(0.39, 0.124))
+  const hud = new Mesh(new PlaneGeometry(0.59, 0.188))
   scene.add(left.root, right.root, fx.root, hud)
   stroke.guide.visible = false
   stroke.cursor.visible = true
@@ -90,19 +103,39 @@ try {
     fx.pool.count,
     'instances,',
     triangles(fx.pool),
-    'triangles; both shockwaves',
+    'triangles; reticles, arcs, impact stars, fans, absorption and pulses (full shared batch)',
     triangles(fx.wave),
     'triangles',
   )
-  for (const biome of ['sunlit_canyon', 'twilight_mine']) {
-    check(biome + ' including ore and atmosphere', triangles(cavern(biome)), 18000)
-    portals.openPortal({ ...descriptor, surfaceKind: 'wall', biome, normal: [0, 0, 1], radius: 1 })
+  for (const biome of ['sunlit_canyon', 'twilight_mine', 'misty_shaft', 'starlight_dome']) {
+    const shaft = biome === 'misty_shaft',
+      dome = biome === 'starlight_dome'
+    check(
+      biome + ' including ore and atmosphere',
+      triangles(cavern(biome)),
+      shaft ? 16000 : dome ? 14500 : 18000,
+    )
+    portals.openPortal({
+      ...descriptor,
+      surfaceKind: shaft ? 'floor' : dome ? 'ceiling' : 'wall',
+      isGrandStarGate: !shaft && !dome,
+      biome,
+      normal: shaft ? [0, 1, 0] : dome ? [0, -1, 0] : [0, 0, 1],
+      radius: 1,
+    })
     const cave = portals.gallery
+    assert.equal(cave.name, biome)
+    assert.equal(portals.root.children.filter((o) => o.isGroup && o.visible).length, 1)
     let interior = 0
     cave.traverseVisible((o) => {
-      if (o.isMesh || o.isPoints) interior++
+      if (o.isMesh || o.isPoints) {
+        const m = o.material
+        assert.equal(m.stencilWrite, true)
+        assert.equal(o.renderOrder, 2)
+        interior += m.transparent && m.side === 2 && !m.forceSinglePass ? 2 : 1
+      }
     })
-    check(biome + ' interior including eight nodes and flares', interior, 5, 'draw calls')
+    check(biome + ' interior including nodes and flares', interior, 5, 'draw calls')
     let maxCalls = 0,
       maxTriangles = 0
     // Holding up a gem folds the launcher. Count both exclusive branches.

@@ -2,7 +2,7 @@ import * as T from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { Carving, type Paint } from './Carving'
 import { HandcraftedCelRockShader, clock } from '../shaders/HandcraftedCelRockShader'
-import type { HandSide, ToolTier } from '../types/contracts'
+import type { HandSide, ToolTier, Vec3Tuple } from '../types/contracts'
 
 const canvas: Paint = [0xe9cc98, 0xa27b59],
   suede: Paint = [0xc79061, 0x85563f]
@@ -15,11 +15,32 @@ const bronze: Paint = [0xc89653, 0x855638],
 const toolCrystal: Paint = [0xfff1d0, 0x8498b2]
 export const tier: ToolTier = 1
 
-function glovePose(pose: 'grip' | 'open' | 'point') {
+// Both the shader and the world-space hit test use the very same local tip.
+export const HAMMER_TIP: Vec3Tuple = [0, 0.212, -0.123]
+export const PALM_CENTER: Vec3Tuple = [-0.009, -0.007, 0.129]
+export const CRADLE_SIZE = 0.135
+
+const palmRotation = new T.Quaternion()
+const liftAxis = new T.Vector3(1, 0, 0)
+const spinAxis = new T.Vector3(0, 1, 0)
+export function cradle(stone: T.Object3D, palm: T.Object3D, angle: number, amount = 1) {
+  palm.getWorldQuaternion(palmRotation)
+  stone.position.fromArray(PALM_CENTER)
+  stone.position.z += 0.0025 * Math.sin(angle * 2.3)
+  stone.position.applyMatrix4(palm.matrixWorld)
+  stone.quaternion.copy(palmRotation)
+  stone.rotateOnAxis(liftAxis, Math.PI * 0.5)
+  stone.rotateOnAxis(spinAxis, angle)
+  stone.scale.setScalar(CRADLE_SIZE * amount * palm.matrixWorld.getMaxScaleOnAxis())
+}
+
+function glovePose(pose: 'grip' | 'open' | 'point' | 'cradle') {
+  const cradle = pose === 'cradle'
+  const grip = pose === 'grip' || pose === 'point'
   const c = new Carving()
   // The dorsal shell, overlaid suede palm and bound canvas gauntlet.
   c.paint(canvas)
-    .pose(0.038, 0, 0, 0, 0, 1.42)
+    .pose(grip ? 0.057 : 0.038, 0, 0, 0, 0, 1.42)
     .loft(9, [
       [-0.04, 0.042, 0.032],
       [-0.016, 0.053, 0.036],
@@ -27,7 +48,7 @@ function glovePose(pose: 'grip' | 'open' | 'point') {
       [0.043, 0.044, 0.024, -0.002, -0.013, 0.55],
     ])
   c.paint(suede)
-    .pose(0.037, -0.004, 0.014, 0, 0, 1.39)
+    .pose(grip ? 0.052 : 0.037, -0.004, 0.014, 0, 0, 1.39)
     .loft(8, [
       [-0.031, 0.036, 0.025],
       [-0.004, 0.046, 0.029],
@@ -79,7 +100,18 @@ function glovePose(pose: 'grip' | 'open' | 'point') {
     const dy = (1.5 - i) * 0.005
     // Sections pivot around the handle, with a continuous cloth cap on every fingertip.
     c.pose(0, mid, 0, 0, 0, Math.PI / 2).paint(canvas)
-    if (open)
+    if (cradle) {
+      // Cupped phalanges go around the underside, not straight through the cut.
+      const rise = 0.007 * Math.abs(i - 1.42)
+      c.pose(0, mid, 0, 0, -Math.PI / 2, Math.PI / 2).loft(7, [
+        [-0.02, 0.018, r, -0.006, 0, 0.35],
+        [0.012, 0.017, r, 0.001, -dy * 0.25, 0, -0.17],
+        [0.034, 0.014, r * 0.97, 0.009 + rise, -dy * 0.36, 0, -0.37],
+        [length * 0.76, 0.012, r * 0.94, 0.022 + rise, -dy * 0.43, 0.08, -0.78],
+        [length * 0.869, 0.01, r * 0.87, 0.036 + rise, -dy * 0.32, 0, -1.12],
+        [length * 0.89, 0.006, r * 0.58, 0.043 + rise, -dy * 0.21, 0, -1.31],
+      ])
+    } else if (open)
       c.loft(7, [
         [-0.019, r, 0.019, 0, -0.013, 0.45],
         [0.012, r, 0.014, dy * 0.4, -0.014],
@@ -100,7 +132,14 @@ function glovePose(pose: 'grip' | 'open' | 'point') {
     }
   }
   c.paint(suede)
-    .pose(0.039, pose === 'open' ? 0.019 : 0.011, 0.029, 0, 0, pose === 'open' ? 0.18 : 1.04)
+    .pose(
+      cradle ? 0.046 : 0.039,
+      cradle ? 0.024 : pose === 'open' ? 0.019 : 0.011,
+      0.029,
+      cradle ? 0.436 : 0,
+      0,
+      cradle ? 0.115 : pose === 'open' ? 0.18 : 1.04,
+    )
     .loft(8, [
       [-0.02, 0.022, 0.011],
       [-0.002, 0.025, 0.018],
@@ -115,13 +154,13 @@ function glovePose(pose: 'grip' | 'open' | 'point') {
   return c.geometry()
 }
 
-export function glove(side: HandSide) {
+export function glove(side: HandSide, cup = false) {
   const geo = glovePose('grip')
   geo.morphTargetsRelative = true
   for (const name of ['position', 'normal'] as const) {
     const base = geo.getAttribute(name)
     geo.morphAttributes[name] = (['open', 'point'] as const).map((pose) => {
-      const a = glovePose(pose).getAttribute(name) as T.BufferAttribute
+      const a = glovePose(cup && pose === 'open' ? 'cradle' : pose).getAttribute(name) as T.BufferAttribute
       for (let i = 0; i < a.array.length; i++) a.array[i]! -= base.array[i]!
       return a
     })
@@ -132,15 +171,17 @@ export function glove(side: HandSide) {
   return mesh
 }
 
-export function hammer() {
+export function hammer(level: ToolTier = 1) {
   const c = new Carving()
   c.paint(oak).loft(10, [
     [-0.133, 0.018],
     [-0.127, 0.022],
     [-0.11, 0.019],
+    [-0.061, 0.014],
+    [0.064, 0.014],
     [0.135, 0.015],
-    [0.269, 0.021],
-    [0.277, 0.017],
+    [0.2, 0.021],
+    [0.242, 0.016],
   ])
   c.paint(leather)
   for (let i = 0; i < 5; i++)
@@ -164,7 +205,7 @@ export function hammer() {
     .loft(
       8,
       [
-        [-0.123, 0.006],
+        [HAMMER_TIP[2], 0.003],
         [-0.084, 0.038],
         [-0.044, 0.045],
         [0.056, 0.045],
@@ -173,13 +214,29 @@ export function hammer() {
       ],
       { jitter: 0.21, grain: 0.16 },
     )
-  const root = new T.Mesh(c.geometry(), HandcraftedCelRockShader())
-  root.add(new T.Mesh(head.geometry(), HandcraftedCelRockShader('sunlit_canyon', false, 0.9)))
-  root.name = 'Crystal hammer T' + tier
+  // Rotate the baked assembly, including rivets and crossed leather, as a
+  // whole. The narrower (+X) point now lies on -Z; the grip remains on Y.
+  for (const z of [-1, 1])
+    c.paint(bronze)
+      .pose(z * 0.03, 0.212, 0, 0, 0, Math.PI / 2)
+      .tube(0.049, 0.005, 10, false)
+  c.paint(brass)
+    .pose(0, 0.212, -0.048, -Math.PI / 2)
+    .tube(0.007, 0.009, 6)
+  const root = new T.Mesh(c.geometry().rotateY(Math.PI / 2), HandcraftedCelRockShader())
+  const tip = new T.Mesh(
+    head.geometry().rotateY(Math.PI / 2),
+    HandcraftedCelRockShader('sunlit_canyon', false, 0.9),
+  )
+  tip.name = 'Forward crystal'
+  root.material.uniforms.uFitting!.value = level - 1
+  tip.material.uniforms.uCrystal!.value = level
+  root.add(tip)
+  root.name = 'Crystal hammer T' + level
   return root
 }
 
-export function grapple(preview = false) {
+export function grapple(preview = false, level: ToolTier = 1) {
   const c = new Carving()
   c.paint(oak).loft(10, [
     [-0.076, 0.023, 0.022, -0.011],
@@ -232,8 +289,11 @@ export function grapple(preview = false) {
       [0.017, 0.008],
     ])
   const root = new T.Mesh(c.geometry(), HandcraftedCelRockShader())
-  root.name = 'Luminous tether T' + tier
-  root.add(new T.Mesh(lens.geometry(), HandcraftedCelRockShader('sunlit_canyon', false, 0.78)))
+  root.name = 'Luminous tether T' + level
+  root.material.uniforms.uFitting!.value = 1 - level
+  const core = new T.Mesh(lens.geometry(), HandcraftedCelRockShader('sunlit_canyon', false, 0.82))
+  core.material.uniforms.uCrystal!.value = -level
+  root.add(core)
   const strips = Array.from({ length: preview ? 1 : 3 }, (_, i) => {
     const g = new T.PlaneGeometry(0.015, 0.24, 1, preview ? 48 : 32)
     const uv = g.getAttribute('uv')
@@ -277,7 +337,7 @@ export function grapple(preview = false) {
           float extent=min(1.,distance(start,end));
           float arch=sin(t*3.141593)*extent;
           p.y+=arch*(.082+.025*lane);
-          p.xy+=across*(arch*(.048*sin(phase+lane*2.)+.016*cos(t*13.+uTime))+(v.x-.5)*(.012+.02*abs(p.z)));
+          p.xy+=across*(arch*(.048*sin(phase+lane*2.)+.016*cos(t*13.+uTime))+(v.x-.5)*(.019+.027*abs(p.z)));
           gl_Position=projectionMatrix*vec4(p,1.);
         }
       }
@@ -289,12 +349,14 @@ export function grapple(preview = false) {
       void main(){
         float w=abs(v.x-.5)*2.;
         float glimmer=pow(.5+.5*cos(v.y*57.+uTime*12.),12.);
-        float core=exp(-8.*w*w);
+        float core=exp(-6.3*w*w);
         float glow=exp(-2.8*w*w);
         float thread=exp(-100.*pow(abs(w-.48-.14*sin(v.y*22.-uTime*4.)),2.));
         vec3 tint=mix(vec3(.25,.79,.79),vec3(.94,1.,.96),.68*core+.28*glimmer);
+        float scatter=pow(max(0.,cos(v.y*101.+uTime*22.)),24.)*exp(-abs(v.x-.5-.27*sin(11.*v.y+uTime*3.))*21.);
+        tint+=.31*scatter;
         float fade=power<0.?1.-smoothstep(.42,1.,v.y):power;
-        gl_FragColor=vec4(tint,fade*min(.97,.64*core+.3*glow+.42*thread+.22*glimmer));
+        gl_FragColor=vec4(tint,fade*min(.97,.64*core+.3*glow+.42*thread+.28*glimmer+.49*scatter));
       }
     `,
     }),
@@ -306,7 +368,7 @@ export function grapple(preview = false) {
 
 export function hands(side: HandSide) {
   const root = new T.Group()
-  const mitt = glove(side),
+  const mitt = glove(side, side === 'left'),
     tool = side === 'right' ? hammer() : grapple()
   root.add(mitt, tool)
   root.traverse((o) => (o.renderOrder = 3))

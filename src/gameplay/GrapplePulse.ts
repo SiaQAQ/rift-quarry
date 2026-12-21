@@ -6,6 +6,7 @@ export const FLOOR_LIMIT = 0.16
 export const LOOT_CAPACITY = 64
 export class LooseGem {
   active = false
+  inShaft = false
   gemId: GemId = GEM_IDS[0]!
   readonly position = new T.Vector3()
   readonly start = new T.Vector3()
@@ -40,6 +41,7 @@ export class GrapplePulse {
   private chain = 0
   private idle = 0
   private sequence = 0
+  target: LooseGem | null = null
   activeCount = 0
   pulling = 0
   onCollect: CollectionListener | null = null
@@ -47,6 +49,7 @@ export class GrapplePulse {
   reset() {
     for (let i = 0; i < this.loot.length; i++) this.loot[i]!.active = false
     this.links.fill(null)
+    this.target = null
     this.activeCount = this.pulling = this.chain = this.idle = 0
   }
   release() {
@@ -60,12 +63,32 @@ export class GrapplePulse {
     }
     this.pulling = 0
   }
+  // If the opening changes, any remaining deep drops finish rising. They
+  // cannot be stranded below a floor that is no longer transparent.
+  surfaceDrops() {
+    for (let i = 0; i < this.loot.length; i++) {
+      const g = this.loot[i]!
+      if (!g.active || !g.inShaft) continue
+      g.inShaft = false
+      g.home.y = Math.max(g.home.y, FLOOR_LIMIT + 0.19)
+      g.position.y = Math.max(g.position.y, FLOOR_LIMIT)
+    }
+  }
   get available() {
     return LOOT_CAPACITY - this.activeCount
   }
   // The first half of the trajectory passes through the aperture. The second
   // half fans out in front of it. All loot lives in the foreground scene.
-  scatter(id: GemId, from: T.Vector3, center: T.Vector3, normal: T.Vector3, radius: number, count: number) {
+  scatter(
+    id: GemId,
+    from: T.Vector3,
+    center: T.Vector3,
+    normal: T.Vector3,
+    radius: number,
+    count: number,
+    shaft = false,
+    roomCeiling = Infinity,
+  ) {
     this.side.set(normal.z, 0, -normal.x)
     if (this.side.lengthSq() < 0.001) this.side.set(1, 0, 0)
     this.side.normalize()
@@ -74,6 +97,7 @@ export class GrapplePulse {
     const depth = -normal.dot(this.offset)
     this.offset.addScaledVector(normal, depth).multiplyScalar(1 / (1 + Math.max(0, depth) * 0.63))
     this.offset.clampLength(0, 0.66 * radius)
+    const room = Number.isFinite(roomCeiling)
     let added = 0
     const phase = this.sequence++ * 2.39
     for (let i = 0; i < this.loot.length && added < count; i++) {
@@ -82,27 +106,40 @@ export class GrapplePulse {
       const angle = phase + (added * 2 * Math.PI) / count
       const spread = T.MathUtils.clamp(radius * 0.32, 0.16, 0.34)
       g.active = true
+      g.inShaft = shaft
       g.gemId = id
       g.age = g.pull = g.highlight = 0
       g.lane = -1
       g.phase = angle
       g.size = 0.088 + 0.018 * Math.sin(i * 17 + 0.18)
-      g.flight = 0.59 + 0.05 * added
+      g.flight = room ? 0.39 + 0.025 * added : 0.59 + 0.05 * added
       g.start.copy(from)
       g.position.copy(from)
-      g.position.y = Math.max(FLOOR_LIMIT, g.position.y)
+      if (!shaft) g.position.y = Math.max(FLOOR_LIMIT, g.position.y)
       g.gate
         .copy(center)
         .add(this.offset)
-        .addScaledVector(this.side, Math.cos(angle) * radius * 0.11)
-        .addScaledVector(this.up, Math.sin(angle) * radius * 0.07)
+        .addScaledVector(this.side, Math.cos(angle) * radius * (room ? 0.31 : 0.11))
+        .addScaledVector(this.up, Math.sin(angle) * radius * (room ? 0.28 : 0.07))
       g.home
         .copy(center)
         .addScaledVector(this.offset, 0.8)
         .addScaledVector(normal, 0.3 + 0.12 * (1 + Math.cos(angle * 2)))
         .addScaledVector(this.side, Math.cos(angle) * spread)
         .addScaledVector(this.up, 0.075 + Math.sin(angle) * spread * 0.76)
-      g.home.y = Math.max(FLOOR_LIMIT + 0.08, g.home.y)
+      if (shaft) {
+        g.flight = 1.07 + added * 0.1
+        g.gate.addScaledVector(normal, -0.3 * radius)
+        g.home
+          .copy(center)
+          .addScaledVector(this.offset, 0.59)
+          .addScaledVector(normal, -(0.13 + 0.21 * added) * radius)
+          .addScaledVector(this.side, Math.cos(angle) * radius * 0.27)
+          .addScaledVector(this.up, Math.sin(angle) * radius * 0.25)
+      } else {
+        g.home.y = Math.max(FLOOR_LIMIT + 0.08, Math.min(roomCeiling - 0.22, g.home.y))
+        g.gate.y = Math.min(g.gate.y, roomCeiling - 0.18)
+      }
       this.activeCount++
       added++
     }
@@ -145,6 +182,7 @@ export class GrapplePulse {
     }
     const l = ray ? this.aim(ray) : null,
       r = other ? this.aim(other) : null
+    this.target = l
     this.idle += dt
     if (this.idle > 1.3 && !this.pulling) this.chain = 0
     for (let i = 0; i < this.loot.length; i++) {
@@ -186,7 +224,8 @@ export class GrapplePulse {
         g.position.y += (1 - Math.exp(-4 * t)) * 0.033 * Math.sin(g.phase + t * 2.18)
         g.position.x += 0.018 * Math.sin(t * 1.63 + g.phase) * (1 - Math.exp(-3 * t))
       }
-      if (g.position.y < FLOOR_LIMIT)
+      if (g.position.y >= FLOOR_LIMIT && g.lane >= 0) g.inShaft = false
+      if (!g.inShaft && g.position.y < FLOOR_LIMIT)
         g.position.y = FLOOR_LIMIT + Math.min(0.07, (FLOOR_LIMIT - g.position.y) * 0.24)
     }
   }

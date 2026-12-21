@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { PERF_BUDGETS as budget } from '../src/types/contracts.ts'
 
 // This adapter only exists in a disposable Playwright page. Supply tracking,
 // a wall and two XR views, but let the real app and Three render to WebGL2.
@@ -62,7 +63,18 @@ function installTracking(projection) {
     sockets = null,
     starsHeight = 0,
     tip = null,
-    ore = null
+    links = [],
+    hammerGlow = 0,
+    lensGlow = 0,
+    ore = null,
+    grand = 0,
+    hammer = null,
+    panel = null,
+    creatures = [],
+    ink = [],
+    pose = 'wall',
+    tipMatrix = null,
+    matTier = 0
   const session = Object.assign(new EventTarget(), {
     environmentBlendMode: 'alpha-blend',
     inputSources: [left, right],
@@ -128,7 +140,12 @@ function installTracking(projection) {
             const chart = gl.getUniformLocation(program, 'uSlots')
             const link = gl.getUniformLocation(program, 'uLinks[0]')
             const sites = gl.getUniformLocation(program, 'uNodeState[0]')
-            if (link) tip = Array.from(gl.getUniform(program, link))
+            if (link) {
+              links = [0, 1, 2].map((i) =>
+                Array.from(gl.getUniform(program, gl.getUniformLocation(program, 'uLinks[' + i + ']'))),
+              )
+              tip = links[0]
+            }
             if (sites && stencil === gl.EQUAL)
               ore = Array.from({ length: 8 }, (_, i) =>
                 Array.from(gl.getUniform(program, gl.getUniformLocation(program, 'uNodeState[' + i + ']'))),
@@ -137,11 +154,58 @@ function installTracking(projection) {
             if (stencil === gl.EQUAL && dust) starsHeight = gl.getUniform(program, dust)
             if (chart) sockets = Array.from(gl.getUniform(program, chart))
             if (rim) ice = gl.getUniform(program, rim)
+            const matrixForDraw = () => {
+              const loc = gl.getUniformLocation(program, 'modelViewMatrix')
+              if (!loc) {
+                const world = gl.getUniformLocation(program, 'modelMatrix')
+                return world ? Array.from(gl.getUniform(program, world)) : null
+              }
+              const modelView = gl.getUniform(program, loc),
+                cam = views[eye].transform.matrix
+              // Recover a world matrix without relying on the application scene.
+              return Array.from({ length: 16 }, (_, i) => {
+                let sum = 0
+                for (let j = 0; j < 4; j++) sum += cam[(i % 4) + 4 * j] * modelView[j + 4 * Math.floor(i / 4)]
+                return sum
+              })
+            }
+            const creature = instanced && gl.getAttribLocation(program, 'aMood') >= 0
+            const batch = gl.getAttribLocation(program, 'aPaint') >= 0
+            const hud = !!gl.getUniformLocation(program, 'map') && count === 6 && !stencil
+            if (hud && eye === 0) panel = matrixForDraw()
+            const crystal = gl.getUniformLocation(program, 'uCrystal')
+            if (crystal && gl.getUniform(program, crystal) < 0 && eye === 0)
+              lensGlow = gl.getUniform(program, gl.getUniformLocation(program, 'uStrike'))
+            if (crystal && gl.getUniform(program, crystal) > 0 && eye === 0) {
+              hammerGlow = gl.getUniform(program, gl.getUniformLocation(program, 'uStrike'))
+              tipMatrix = matrixForDraw()
+              matTier = gl.getUniform(program, crystal)
+              if (tipMatrix)
+                hammer = [0, 1, 2].map(
+                  (i) => tipMatrix[i + 4] * 0.212 - tipMatrix[i + 8] * 0.123 + tipMatrix[i + 12],
+                )
+            }
+            if (rim) grand = gl.getUniform(program, gl.getUniformLocation(program, 'uGrand'))
+            if (batch) {
+              if (stencil) throw Error('Room effects unexpectedly stencilled')
+              if (!eye) {
+                const slot = gl.getAttribLocation(program, 'aPaint')
+                const original = gl.getParameter(gl.ARRAY_BUFFER_BINDING)
+                const data = new Float32Array((count / 6) * 16)
+                gl.bindBuffer(
+                  gl.ARRAY_BUFFER,
+                  gl.getVertexAttrib(slot, gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING),
+                )
+                gl.getBufferSubData(gl.ARRAY_BUFFER, 0, data)
+                gl.bindBuffer(gl.ARRAY_BUFFER, original)
+                for (let i = 0; i < data.length; i += 16) ink.push(data[i])
+              }
+            }
             const loot = instanced && gl.getAttribLocation(program, 'aLoot') >= 0
             // Read positions from the actual instance buffer, independent of
             // the game logic. The headset adapter has no access to app state.
-            if (loot) {
-              if (stencil) throw Error('Room loot unexpectedly stencilled')
+            if (loot || creature) {
+              if (stencil) throw Error('Room loot or creatures unexpectedly stencilled')
               if (!eye) {
                 const matrix = gl.getAttribLocation(program, 'instanceMatrix')
                 const original = gl.getParameter(gl.ARRAY_BUFFER_BINDING)
@@ -152,7 +216,8 @@ function installTracking(projection) {
                 )
                 gl.getBufferSubData(gl.ARRAY_BUFFER, 0, data)
                 gl.bindBuffer(gl.ARRAY_BUFFER, original)
-                for (let j = 12; j < data.length; j += 16) instances.push([data[j], data[j + 1], data[j + 2]])
+                for (let j = 12; j < data.length; j += 16)
+                  (creature ? creatures : instances).push([data[j], data[j + 1], data[j + 2]])
               }
             }
             const role = masks
@@ -163,11 +228,17 @@ function installTracking(projection) {
                   ? 'rim'
                   : loot
                     ? 'loot'
-                    : chart
-                      ? 'beacon'
-                      : gl.getUniformLocation(program, 'uNodeState[0]')
-                        ? 'gem'
-                        : 'other'
+                    : creature
+                      ? 'critter'
+                      : batch
+                        ? 'ink'
+                        : hud
+                          ? 'hud'
+                          : chart
+                            ? 'beacon'
+                            : gl.getUniformLocation(program, 'uNodeState[0]')
+                              ? 'gem'
+                              : 'other'
             trace[eye].push({ role, triangles: args[0] === gl.TRIANGLES ? count / 3 : 0 })
           }
           return draw(...args)
@@ -231,17 +302,23 @@ function installTracking(projection) {
       const w = Math.hypot(x, y, z) - z,
         length = Math.hypot(y, x, w)
       right.targetRaySpace.orientation = { x: y / length, y: -x / length, z: 0, w: w / length }
-      if (!i) signal('selectstart', right)
+      if (!i) signal('squeezestart', right)
       step()
     }
-    signal('selectend', right)
+    signal('squeezeend', right)
     for (let i = 0; i < 39; i++) step()
   }
   function read() {
     trace = [[], []]
     instances = []
+    creatures = []
+    ink = []
+    panel = hammer = tipMatrix = null
+    matTier = 0
     sockets = null
     tip = null
+    links = []
+    hammerGlow = lensGlow = 0
     ore = null
     step()
     const stats = trace
@@ -278,22 +355,38 @@ function installTracking(projection) {
       }
     }
     const rimShift = (rows[0].first + rows[0].last - rows[1].first - rows[1].last) / 2
-    const jewels = instances.map((pos) => {
+    const project = (pos) => {
       const [x, y, z] = pos
       return {
         pos,
         eyes: views.map((view, e) => {
-          const px = Math.floor(((1 + ((x - view.transform.matrix[12]) * focal) / -z) * size) / 2)
-          const py = Math.floor(((1 + ((y - 1.52) * focal) / -z) * size) / 2)
+          const m = view.transform.matrix
+          const component = (i) => m[i] * (x - m[12]) + m[i + 1] * (y - m[13]) + m[i + 2] * (z - m[14])
+          const px = Math.floor(((1 + (component(0) * focal) / -component(8)) * size) / 2)
+          const py = Math.floor(((1 + (component(4) * focal) / -component(8)) * size) / 2)
           const inside = px >= 0 && px < size && py >= 0 && py < size
           const rgba = inside ? [0, 1, 2, 3].map((c) => at(e, px, py, c)) : []
           const wallX = ((px - size / 2) * 1.85) / ((size / 2) * focal) + view.transform.matrix[12]
           const wallY = ((py - size / 2) * 1.85) / ((size / 2) * focal)
-          return { px, py, rgba, wallRadius: Math.hypot(wallX, wallY) }
+          const domeScale = (2.88 - 1.52) / (y - 1.52)
+          const domeR = Math.hypot(m[12] + (x - m[12]) * domeScale, z * domeScale + 0.46)
+          return { px, py, rgba, wallRadius: Math.hypot(wallX, wallY), domeR }
         }),
       }
-    })
+    }
+    const jewels = instances.map(project)
     return {
+      pose,
+      creatures: creatures.map(project),
+      ink,
+      panel,
+      grand,
+      hammer,
+      matTier,
+      links,
+      tipMatrix,
+      hammerGlow,
+      lensGlow,
       rows,
       shift,
       rimShift,
@@ -312,20 +405,21 @@ function installTracking(projection) {
     toggle()
     step(2)
     pointAt(right, -0.445, 1.538, -2.987)
-    signal('squeezestart', right)
+    signal('selectstart', right)
     step(3)
     let impact
     for (let i = 0; i < 4; i++) {
-      right.gripSpace.position.y += i % 2 === 0 ? 0.016 : -0.016
+      right.gripSpace.position.z -= 0.016
       step(22)
       if (i === 0) impact = read()
       step(10)
     }
-    signal('squeezeend', right)
+    signal('selectend', right)
+    right.gripSpace.position.z = -0.62
     step(53)
     const drops = read()
     if (drops.jewels.length !== 5)
-      throw Error('Expected five drops after four grip swings: ' + drops.jewels.length)
+      throw Error('Expected five drops after four trigger swings: ' + drops.jewels.length)
     left.gripSpace.position.x = -0.585
     left.gripSpace.position.y = 1.46
     left.gripSpace.position.z = -0.74
@@ -353,10 +447,10 @@ function installTracking(projection) {
     for (let i = 0; i <= 36; i++) {
       const a = (i / 36) * Math.PI * 2
       pointAt(right, 0.22 * Math.cos(a), 0.89, -1.05 + 0.22 * Math.sin(a))
-      if (!i) signal('selectstart', right)
+      if (!i) signal('squeezestart', right)
       step()
     }
-    signal('selectend', right)
+    signal('squeezeend', right)
     step(3)
     const deskView = read()
     pointAt(right, 0, 0.922, -0.844)
@@ -367,20 +461,209 @@ function installTracking(projection) {
     // Keep the just-launched wave, chips, uncollected gems and desk on
     // screen while the user starts a second stroke before the tool retracts.
     pointAt(right, -0.445, 1.538, -2.987)
-    signal('squeezestart', right)
-    step(3)
-    right.gripSpace.position.y += 0.016
-    step(22)
-    signal('squeezeend', right)
-    pointAt(right, 0.34, 1.86, -1.85)
     signal('selectstart', right)
+    step(3)
+    right.gripSpace.position.z -= 0.016
+    step(22)
+    signal('selectend', right)
+    pointAt(right, 0.34, 1.86, -1.85)
+    signal('squeezestart', right)
     step()
     pointAt(right, 0.39, 1.89, -1.85)
     const overlap = read()
-    signal('selectend', right)
+    signal('squeezeend', right)
     return { impact, drops, flying, collected, inspect, deskView, switched, overlap }
   }
+  function view(pitch = 0, yaw = 0) {
+    const s = Math.sin(yaw),
+      c = Math.cos(yaw),
+      u = Math.sin(pitch),
+      v = Math.cos(pitch)
+    views.forEach((entry, i) => {
+      const x = i ? 0.032 : -0.032
+      entry.transform.matrix = [c, 0, -s, 0, s * u, v, c * u, 0, s * v, -u, c * v, 0, x * c, 1.52, -s * x, 1]
+    })
+  }
+  function tag() {
+    const initial = read().panel
+    view(0, -0.415)
+    step(9)
+    const direct = read().panel
+    view(0, -0.98)
+    step(4)
+    const drifting = read().panel
+    step(165)
+    const settled = read().panel
+    view(0, -1.35)
+    step(8)
+    const glance = read().panel
+    view()
+    step(164)
+    return { initial, direct, drifting, settled, glance }
+  }
+  function move(hand, x, y, z) {
+    Object.assign(hand.gripSpace.position, { x, y, z })
+  }
+  function horizontal(ceiling) {
+    const y = ceiling ? 2.88 : 0.02,
+      z = ceiling ? -0.46 : -0.47
+    pose = ceiling ? 'dome' : 'shaft'
+    view(Math.atan2(y - 1.52, -z))
+    frame.detectedPlanes.clear()
+    frame.detectedPlanes.add({
+      planeSpace: { inverse: { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -y, 0, 1] } },
+      polygon: wall.polygon,
+    })
+    move(left, -0.83, 1.3, -0.29)
+    move(right, 0.33, 1.29, -0.47)
+    step(6)
+    for (let i = 0; i <= 36; i++) {
+      const a = (i / 36) * 2 * Math.PI
+      pointAt(right, 0.64 * Math.cos(a), y, z + 0.64 * Math.sin(a))
+      if (i === 0) signal('squeezestart', right)
+      step()
+    }
+    signal('squeezeend', right)
+    move(right, 1.1, 1.2, -0.44)
+    pointAt(right, 2, 1.4, -1.6)
+    step(ceiling ? 31 : 41)
+    return read()
+  }
+  function fish() {
+    const shaft = horizontal(false)
+    move(right, 0.16, 1.18, -0.34)
+    pointAt(right, -0.441, -0.529, -0.568)
+    step(2)
+    const locked = read()
+    signal('selectstart', right)
+    step(2)
+    right.gripSpace.position.y -= 0.036
+    step(11)
+    const throwing = read()
+    signal('selectend', right)
+    step(26)
+    const returning = read()
+    step(98)
+    const drops = read()
+    const catchable = drops.jewels.filter((g) => g.pos[1] < 0.04)
+    if (catchable.length !== 5)
+      throw Error(
+        'Incorrect shaft loot ' +
+          JSON.stringify({
+            jewels: drops.jewels.map((x) => x.pos),
+            locked: locked.ore,
+            stats: shaft.stats,
+            ink: throwing.ink,
+          }),
+      )
+    const target = catchable.at(-1)
+    move(left, -0.28, 1.13, -0.31)
+    pointAt(left, ...target.pos)
+    signal('selectstart', left)
+    step(12)
+    const rising = read()
+    signal('selectend', left)
+    step(36)
+    const upgraded = read()
+    return { shaft, locked, throwing, returning, drops, rising, upgraded }
+  }
+  async function combat() {
+    const dome = horizontal(true)
+    step(134)
+    const room = read()
+    const victim = room.creatures.find(
+      (x) => x.pos[1] < 2.6 && x.eyes.every((p) => p.rgba.length && p.domeR > 0.72),
+    )
+    if (!victim) throw Error('Missing bats ' + JSON.stringify(room.creatures))
+    move(left, -0.18, 1.57, -0.27)
+    pointAt(left, ...victim.pos)
+    signal('selectstart', left)
+    step(6)
+    const shooting = read()
+    step(14)
+    const again = read()
+    step(12)
+    signal('selectend', left)
+    const burst = read()
+    step(69)
+    const rewards = read()
+    const fresh = rewards.jewels.filter((g) => g.pos[1] > 1.8 && g.pos[2] > -1.23)
+    if (fresh.length !== 5)
+      throw Error(
+        'Incorrect rewards ' +
+          JSON.stringify({
+            shooting: shooting.ink,
+            again: again.ink,
+            targets: room.creatures,
+            loot: rewards.jewels.map((g) => g.pos),
+          }),
+      )
+    pointAt(left, ...fresh[0].pos)
+    signal('selectstart', left)
+    step(8)
+    const tether = read()
+    signal('selectend', left)
+    step(81)
+    // Let the same queued storage/beacon task run between frames as on a
+    // real event loop, before sampling the three GPU socket uniforms.
+    await Promise.resolve()
+    pose = 'gate'
+    view()
+    move(left, -0.32, 1.2, -0.62)
+    move(right, 0.32, 1.2, -0.62)
+    step(52)
+    const gate = read()
+    return { dome, room, shooting, again, burst, rewards, tether, gate }
+  }
+  function fan() {
+    // A held trigger and a single forward stroke, using the restored wall.
+    const target = [-0.6, 1.194, -2.2]
+    move(right, 0.32, 1.2, -0.62)
+    pointAt(right, ...target)
+    step(3)
+    signal('selectstart', right)
+    step(39)
+    const charged = read()
+    right.gripSpace.position.z -= 0.016
+    step(18)
+    signal('selectend', right)
+    const fanHit = read()
+    step(67)
+    const split = read()
+    move(left, -0.26, 1.23, -0.27)
+    // Point at the most tightly grouped visible set of drops, using only
+    // positions read back from the two-eye instance stream.
+    const p = left.gripSpace.position
+    const candidates = split.jewels.filter((g) => g.pos[2] < -0.8)
+    const rays = candidates.map(({ pos: [x, y, z] }) => {
+      const v = [x - p.x, y - p.y, z - p.z],
+        m = Math.hypot(...v)
+      return v.map((t) => t / m)
+    })
+    let index = -1,
+      best = 0
+    rays.forEach(([x, y, z], i) => {
+      const count = rays.filter(([u, v, w]) => x * u + y * v + z * w > Math.cos((11 * Math.PI) / 180)).length
+      if (count > best) {
+        best = count
+        index = i
+      }
+    })
+    if (best < 3) throw Error('No three gems in the pull cone')
+    pointAt(left, ...candidates[index].pos)
+    signal('selectstart', left)
+    step(13)
+    const bundle = read()
+    signal('selectend', left)
+    step(26)
+    const intake = read()
+    return { charged, fanHit, split, bundle, intake }
+  }
   window.stereoTest = {
+    tag,
+    fish,
+    combat,
+    fan,
     ready: () => !!next,
     step,
     draw,
@@ -426,9 +709,6 @@ async function checkLayer(browser, base, projection) {
     test.draw(-0.52, 0.23)
     return { day, night, rejected, replaced: test.read() }
   })
-  const { PERF_BUDGETS: budget } = await page.evaluate(() =>
-    import('/src/types/contracts.ts').then(({ PERF_BUDGETS }) => ({ PERF_BUDGETS })),
-  )
   for (const [name, sample] of Object.entries(samples)) {
     const { stats, rows, rimShift, shift } = sample
     const calls = stats.flat().length,
@@ -487,11 +767,11 @@ async function checkLayer(browser, base, projection) {
       assert.equal(eye.filter((x) => x.role === 'loot').length, 1)
     }
   }
-  assert.equal(action.impact.jewels.length, 3)
+  assert.equal(action.impact.jewels.length, 6)
   assert.ok(action.impact.ore[2][0] > 0 && action.impact.ore[2][1] > 0)
   assert.equal(action.drops.ore[2][2], 0)
   assert.equal(action.drops.ore.filter((s) => s[2] === 1).length, 7)
-  assert.equal(action.overlap.jewels.length, 7)
+  assert.equal(action.overlap.jewels.length, 10)
   assert.deepEqual(action.overlap.sockets, [1, 0, 0])
   assert.equal(action.collected.jewels.length, 4)
   assert.equal(action.inspect.ice, 0)
@@ -509,7 +789,124 @@ async function checkLayer(browser, base, projection) {
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('rift-quarry.adventure.v1')))
   assert.equal(saved.gemCounts.nebula_amethyst, 1)
   assert.equal(saved.currentAct, 2)
-  console.log('PASS  grip motion, drop, two-eye unclipped pickup, palm, desk, badge, X and saved chapter')
+  console.log(
+    'PASS  right grip draw, right trigger forward swing, drop, two-eye unclipped pickup, palm, desk, badge, X and saved chapter',
+  )
+  const tag = await page.evaluate(() => window.stereoTest.tag())
+  const entries = Object.entries(tag).map(([name, value]) => [name, value?.slice(12, 15)])
+  console.log('XR world HUD coordinates', JSON.stringify(Object.fromEntries(entries)))
+  const gap = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+  assert.ok(tag.initial && tag.direct && tag.drifting && tag.settled && tag.glance)
+  assert.ok(gap(tag.initial, tag.direct) < 0.00001)
+  assert.ok(gap(tag.initial, tag.drifting) > 0.005 && gap(tag.initial, tag.drifting) < 0.36)
+  assert.ok(gap(tag.initial, tag.settled) > 0.6 && gap(tag.settled, tag.glance) < 0.00001)
+  console.log('PASS  world-stable HUD, direct reading, smooth turn outside dead zone, stop and second glance')
+  const vertical = await page.evaluate(() => window.stereoTest.fish())
+  const battle = await page.evaluate(() => window.stereoTest.combat())
+  const upgrade = await page.evaluate(() => window.stereoTest.fan())
+  for (const [name, sample] of Object.entries({ ...vertical, ...battle, ...upgrade })) {
+    const calls = sample.stats.flat().length,
+      triangles = sample.stats.flat().reduce((s, d) => s + d.triangles, 0)
+    console.log(
+      'XR vertical',
+      name,
+      JSON.stringify({
+        calls,
+        triangles,
+        creatures: sample.creatures.length,
+        drops: sample.jewels.length,
+        ink: sample.ink,
+        tier: sample.matTier,
+        ice: sample.ice,
+        grand: sample.grand,
+        rimShift: ['shaft', 'dome'].includes(name) ? sample.rimShift : undefined,
+        disparity: sample.shift,
+        rows: ['shaft', 'dome'].includes(name) ? sample.rows : undefined,
+      }),
+    )
+    assert.equal(sample.error, 0)
+    assert.ok(calls <= budget.MR_MAX_DRAW_CALLS && triangles <= budget.MR_MAX_TRIANGLES)
+  }
+  for (const sample of [vertical.shaft, battle.dome]) {
+    assert.ok(sample.stencil >= 8)
+    assert.equal(sample.starsHeight, 640)
+    for (const eye of sample.stats) {
+      const draws = eye.map((d) => d.role)
+      assert.equal(draws.filter((role) => role === 'mask').length, 1)
+      assert.equal(draws.filter((role) => role === 'cave').length, 5)
+      assert.ok(draws.indexOf('mask') < draws.indexOf('cave'))
+      assert.ok(draws.indexOf('rim') > draws.lastIndexOf('cave'))
+    }
+    for (const row of sample.rows) {
+      assert.equal(row.outside, 0)
+      assert.equal(row.center, 255)
+      assert.equal(row.left, 255)
+    }
+    const distance = sample === vertical.shaft ? Math.hypot(1.5, 0.47) : Math.hypot(1.36, 0.46)
+    const expected = (320 * 0.064) / Math.tan((35 * Math.PI) / 180) / distance
+    assert.ok(Math.abs(sample.rimShift - expected) < 2.5)
+    assert.ok(sample.shift > 0 && sample.shift < sample.rimShift - 3)
+  }
+  assert.equal(vertical.shaft.ice, 0)
+  assert.equal(vertical.locked.ore[0][3], 3)
+  assert.ok(vertical.locked.ink.includes(0) && vertical.locked.ink.includes(9))
+  assert.ok(vertical.throwing.ink.includes(6) && vertical.throwing.ink.includes(10))
+  assert.ok(vertical.throwing.hammer[1] < vertical.locked.hammer[1] - 0.28)
+  assert.ok(vertical.returning.ink.includes(5))
+  assert.equal(vertical.drops.ore[0][2], 0)
+  assert.equal(vertical.drops.jewels.filter((g) => g.pos[1] < 0.04).length, 5)
+  assert.equal(vertical.rising.tip[3], 1)
+  assert.equal(vertical.upgraded.matTier, 2)
+  assert.ok(vertical.upgraded.ink.includes(7))
+  assert.equal(battle.dome.ice, 1)
+  assert.equal(battle.room.creatures.length, 4)
+  const bat = battle.room.creatures.find((x) => x.pos[1] < 2.6 && x.eyes.every((p) => p.domeR > 0.72))
+  assert.ok(bat)
+  for (const eye of bat.eyes) {
+    assert.ok(eye.rgba[3] > 245)
+    assert.ok(eye.rgba[2] > eye.rgba[1])
+  }
+  for (const eye of battle.room.stats) assert.equal(eye.filter((x) => x.role === 'critter').length, 2)
+  assert.ok(
+    battle.shooting.ink.includes(2) && battle.shooting.ink.includes(8) && battle.shooting.ink.includes(11),
+  )
+  assert.ok(battle.again.ink.includes(12) && battle.again.ink.includes(8))
+  assert.equal(battle.burst.creatures.length, 3)
+  assert.equal(battle.rewards.jewels.length, battle.room.jewels.length + 5)
+  assert.ok(battle.rewards.jewels.every((g) => g.pos[1] < 2.88))
+  assert.equal(battle.gate.grand, 1)
+  assert.deepEqual(battle.gate.sockets, [1, 1, 1])
+  // The head's local -Z axis must coincide with the controller target ray,
+  // even though the simulated grip quaternion stays at identity.
+  const transform = upgrade.charged.tipMatrix
+  const forward = transform.slice(8, 11).map((x) => -x),
+    aim = [-0.92, -0.006, -1.58]
+  const dot = forward.reduce((sum, v, i) => sum + v * aim[i], 0) / Math.hypot(...forward) / Math.hypot(...aim)
+  assert.ok(dot > 0.99999)
+  assert.ok(upgrade.charged.hammerGlow > 0.5)
+  assert.ok(upgrade.fanHit.ink.includes(4))
+  assert.equal(upgrade.fanHit.ink.filter((x) => x === 5).length, 2)
+  assert.equal(upgrade.split.ore.filter((s) => s[2] === 0).length, 2)
+  assert.equal(upgrade.split.jewels.length, battle.gate.jewels.length + 10)
+  assert.equal(upgrade.bundle.links.filter((link) => link[3] === 1).length, 3)
+  for (const link of upgrade.bundle.links)
+    assert.ok(upgrade.bundle.jewels.some((g) => gap(g.pos, link.slice(0, 3)) < 0.00001))
+  assert.equal(upgrade.intake.jewels.length, upgrade.split.jewels.length - 3)
+  assert.ok(upgrade.intake.ink.includes(7) && upgrade.intake.lensGlow > 0)
+  console.log(
+    'PASS  GPU hammer forward dot',
+    dot,
+    'charged fan, two breaks, three simultaneous ribbon endpoints, absorption and crystal pulse',
+  )
+  const final = await page.evaluate(() => JSON.parse(localStorage.getItem('rift-quarry.adventure.v1')))
+  assert.equal(final.currentAct, 4)
+  assert.equal(final.minecartCompleted, false)
+  assert.deepEqual(final.keystonesUnlocked, ['nebula_amethyst', 'aurora_emerald', 'star_sapphire'])
+  console.log('Bat outside aperture in both eyes', JSON.stringify(bat))
+  console.log(
+    'PASS  floor and ceiling stencil, stereo disparity, return throw, fishing, weapon upgrade, pulse bursts, unobstructed creatures and three-key gate',
+  )
+  console.log('XR save', JSON.stringify(final))
   await page.evaluate(() => window.stereoTest.exit())
   await page.waitForSelector('#perf[data-active="0"]')
   assert.deepEqual(errors, [])

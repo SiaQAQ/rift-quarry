@@ -1,5 +1,7 @@
 import * as T from 'three'
 import { hands } from '../assets/Equipment'
+import { CHARGE_SECONDS } from '../gameplay/ResonanceMining'
+import { classify } from '../spatial/FreehandCircleRecognizer'
 import { Stroke } from '../spatial/Stroke'
 import type { QuarryPlay } from '../gameplay/QuarryPlay'
 import { room, writingTable } from './Room'
@@ -16,12 +18,20 @@ export class DesktopSimulator {
   private left = hands('left')
   private right = hands('right')
   private pointer = -1
+  private charging: string | null = null
+  private charge = 0
   private down = new T.Vector2()
   private travel = 0
   private badge = false
   private tabletop = false
   private consoleHit = new T.Vector3()
   private rest = 0
+  private floor = new T.Plane(new T.Vector3(0, 1, 0), -0.014)
+  private ceiling = new T.Plane(new T.Vector3(0, -1, 0), 2.886)
+  private workbench = new T.Plane(new T.Vector3(0, 1, 0), -0.835)
+  private angle = 0
+  private mode = 1
+  private benchId: string | undefined
   private table = new T.Plane(new T.Vector3(0, 1, 0), -0.739)
   private pull = false
   private turn = 0
@@ -41,10 +51,44 @@ export class DesktopSimulator {
     this.environment.add(this.desk)
     camera.position.copy(this.eye)
     camera.add(this.left.root, this.right.root)
+    const choose = (mode: number) => {
+      this.cancel()
+      this.mode = mode
+      this.angle = mode === 2 ? -0.552 : mode === 3 ? -1.323 : mode === 4 ? 1.288 : 0
+      this.eye.set(0, 1.45, 2.4)
+      this.mouse.set(0, 0)
+      for (const b of document.querySelectorAll<HTMLButtonElement>('#views button'))
+        b.setAttribute('aria-pressed', String(b.value === String(mode)))
+      if (mode === 1) game.returnWall()
+      if (mode === 2) {
+        const d = game.portals.getDeskBeacon()
+        if (d) {
+          this.eye.set(d.center[0], d.center[1] + 0.615, d.center[2] + 1.02)
+          this.workbench.constant = -d.center[1]
+        } else this.workbench.constant = -0.835
+      }
+      this.refresh()
+    }
+    for (const b of document.querySelectorAll<HTMLButtonElement>('#views button'))
+      b.onclick = () => choose(Number(b.value))
     const aim = (e: PointerEvent) => {
       this.mouse.set((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2)
       this.ray.setFromCamera(this.mouse, camera)
-      if (!this.ray.ray.intersectPlane(this.tabletop ? this.table : this.wall, this.point)) return false
+      if (
+        !this.ray.ray.intersectPlane(
+          this.mode === 4
+            ? this.ceiling
+            : this.mode === 3
+              ? this.floor
+              : this.mode === 2
+                ? this.workbench
+                : this.tabletop
+                  ? this.table
+                  : this.wall,
+          this.point,
+        )
+      )
+        return false
       stroke.cursor.position.copy(this.point)
       stroke.cursor.visible = stroke.active
       return true
@@ -68,6 +112,7 @@ export class DesktopSimulator {
       if (this.badge) return
       // The wooden console is also a drawable surface after the first key.
       this.tabletop =
+        this.mode === 1 &&
         game.engine.canOpenSurface('desk') &&
         !!this.ray.ray.intersectPlane(this.table, this.consoleHit) &&
         this.consoleHit.x > 1.3 &&
@@ -105,6 +150,7 @@ export class DesktopSimulator {
       } else if (valid) {
         stroke.add(this.point)
         stroke.finish(camera.position)
+        if (this.mode === 2) this.benchId = game.portals.getDeskBeacon()?.id
       } else stroke.cancel()
       this.pointer = -1
       this.tabletop = false
@@ -115,8 +161,15 @@ export class DesktopSimulator {
       if (!this.enabled || e.altKey || e.ctrlKey || e.metaKey) return
       if (e.code === 'Space') e.preventDefault()
       if (e.repeat) return
+      if (/^Digit[1-4]$/.test(e.code)) choose(Number(e.code.slice(-1)))
+      if (e.code === 'KeyT' && !stroke.active && !game.inspecting) game.manual(this.ray.ray, true, true)
       if (e.code === 'KeyF' || e.code === 'Space') {
-        if (!stroke.active && !game.inspecting) game.manual(this.ray.ray, true)
+        if (!stroke.active && !game.inspecting && !this.charging) {
+          if (game.engine.getState().hammerTier === 2) {
+            this.charging = e.code
+            this.charge = 0
+          } else game.manual(this.ray.ray, true)
+        }
       }
       if (e.code === 'KeyV' && !game.canInspect) game.message('先用光索收集一颗宝石')
       if (e.code === 'KeyD') {
@@ -125,18 +178,23 @@ export class DesktopSimulator {
       }
       if (e.code === 'KeyB') stroke.toggle()
       if (e.code === 'KeyR') {
-        this.eye.set(0, 1.45, 2.4)
-        this.mouse.set(0, 0)
+        choose(1)
       }
       this.keys.add(e.code)
     })
     window.addEventListener('keyup', (e) => {
       if (e.code === 'KeyD' && this.enabled && this.dStart >= 0) {
         if (!this.rightward && performance.now() - this.dStart < 165) {
-          game.toggleDesk(this.camera.position)
+          game.toggleDesk(this.camera.position, this.mode === 2)
           this.refresh()
         }
         this.dStart = -1
+      }
+      if (e.code === this.charging) {
+        if (this.enabled && !this.stroke.active && !game.inspecting)
+          game.manual(this.ray.ray, true, false, this.charge >= 1)
+        this.charging = null
+        this.charge = 0
       }
       this.keys.delete(e.code)
     })
@@ -144,6 +202,8 @@ export class DesktopSimulator {
   }
   private cancel() {
     this.keys.clear()
+    this.charging = null
+    this.charge = 0
     this.dStart = this.pointer = -1
     this.pull = this.tabletop = this.badge = false
     this.stroke.cancel()
@@ -155,13 +215,20 @@ export class DesktopSimulator {
   update(dt: number, t: number) {
     const c = this.camera
     const d = this.game.portals.getDeskBeacon()
-    this.desk.visible = d?.id === 'sim-desk'
+    this.desk.visible = d?.id === 'sim-desk' || this.mode === 2 || (!!d && d.id === this.benchId)
     if (d) this.desk.position.fromArray(d.center)
-    const consoleInUse = this.tabletop || (!!d && !this.desk.visible)
+    else this.desk.position.set(0, 0.835, 1.38)
+    if (this.mode === 3 || this.mode === 4) this.desk.visible = false
+    const cave = this.game.portals.getActiveCavePortal()
+    if (this.mode === 2 && cave && cave.surfaceKind === 'wall' && Math.abs(cave.center[1] - 0.835) < 0.025)
+      this.desk.visible = false
+    if (!this.stroke.active) c.rotation.x = T.MathUtils.damp(c.rotation.x, this.angle, 11, dt)
+    const consoleInUse = this.tabletop || (this.mode === 1 && !!d && !this.desk.visible)
     this.environment.reserveConsole(consoleInUse)
     this.rest = T.MathUtils.damp(this.rest, consoleInUse ? 1 : 0, 12, dt)
     const k = this.keys,
       speed = dt * 0.94
+    if (this.charging) this.charge = Math.min(1, this.charge + dt / CHARGE_SECONDS)
     const inspecting = k.has('KeyV') && this.game.canInspect
     if (this.dStart >= 0 && performance.now() - this.dStart >= 165) this.rightward = true
     if (!this.stroke.active && !this.badge && !inspecting) {
@@ -171,37 +238,76 @@ export class DesktopSimulator {
         1.23,
       )
       this.eye.z = T.MathUtils.clamp(this.eye.z + speed * (+k.has('KeyS') - +k.has('KeyW')), 0.76, 3.35)
-      c.position.x = T.MathUtils.damp(c.position.x, this.eye.x + 0.16 * this.mouse.x, 7, dt)
-      c.position.y = T.MathUtils.damp(c.position.y, this.eye.y + 0.105 * this.mouse.y, 7, dt)
+      c.position.x = T.MathUtils.damp(
+        c.position.x,
+        this.eye.x + (this.mode === 1 ? 0.16 : 0.027) * this.mouse.x,
+        7,
+        dt,
+      )
+      c.position.y = T.MathUtils.damp(
+        c.position.y,
+        this.eye.y + (this.mode === 1 ? 0.105 : 0.024) * this.mouse.y,
+        7,
+        dt,
+      )
       c.position.z = T.MathUtils.damp(c.position.z, this.eye.z, 8, dt)
     }
     const narrow = T.MathUtils.clamp(0.89 * c.aspect, 0.44, 1)
     const offset = Math.min(0.346, (0.195 + 0.034 * (1 - narrow)) * c.aspect)
-    this.stroke.guide.scale.setScalar(Math.min(0.78, c.aspect * 0.86))
+    const guide = this.stroke.guide
+    const fitted = cave ? classify(cave.normal[1], cave.center[1], 1.45) : null
+    guide.visible =
+      this.mode === 1
+        ? fitted !== 'wall'
+        : this.mode === 2
+          ? !d && fitted !== 'desk'
+          : this.mode === 3
+            ? fitted !== 'floor'
+            : fitted !== 'ceiling'
+    const size = this.mode === 1 ? 0.78 : this.mode === 2 ? 0.292 : 0.564
+    guide.scale.setScalar(Math.min(size, c.aspect * size * 1.1))
+    guide.position.set(
+      0,
+      this.mode === 1 ? 1.45 : this.mode === 2 ? 0.849 : this.mode === 3 ? 0.021 : 2.879,
+      this.mode === 1 ? 0.02 : this.mode === 2 ? 1.38 : this.mode === 3 ? 2.037 : 1.982,
+    )
+    guide.rotation.x = this.mode === 1 ? 0 : this.mode === 4 ? Math.PI * 0.5 : -Math.PI * 0.5
     this.left.root.scale.setScalar(narrow)
     this.right.root.scale.setScalar(narrow)
     this.left.root.position.set(-offset, -0.243 + Math.sin(t * 1.21) * 0.004, -0.64)
     this.left.root.rotation.set(-0.62, 0.19, -0.49)
     this.right.root.position.set(offset, -0.237 + Math.sin(t * 1.27 + 0.9) * 0.004, -0.64)
     this.right.root.position.y -= this.rest * 0.205
-    this.right.root.rotation.set(-0.21, -0.37, 0.32 + 0.029 * Math.sin(t * 0.8))
+    // Leave the flight path unobstructed when looking at the ceiling.
+    if (this.mode === 4) {
+      this.right.root.position.y -= 0.162 * narrow
+      this.right.root.position.x += 0.052 * narrow
+    }
+    // Foreshorten the head in first person so the forward point follows
+    // the sightline. The equipment tray shows the unobstructed profile.
+    this.right.root.rotation.set(-0.115, 0.251 - this.mouse.x * 0.17, 0.24 + 0.029 * Math.sin(t * 0.8))
     this.badge = this.pointer >= 0 && this.badge
     this.view = T.MathUtils.damp(this.view, inspecting ? 1 : 0, 13, dt)
-    this.left.root.position.x += this.view * (offset - 0.071 * narrow)
+    if (this.mode === 1 && cave?.isGrandStarGate)
+      this.left.root.position.x -= 0.056 * narrow * (1 - this.view)
+    this.left.root.position.x += this.view * (offset + 0.015 * narrow)
     this.left.root.scale.setScalar(narrow + (1 - narrow) * this.view * 0.45)
-    this.left.root.position.y += this.view * 0.163
-    this.left.root.position.z += this.view * 0.209
-    this.left.root.rotation.x -= this.view * 0.56
-    this.left.root.rotation.z += this.view * 0.79
+    this.left.root.position.y += this.view * 0.151
+    this.left.root.position.z += this.view * 0.279
+    this.left.root.rotation.x -= this.view * 0.531
+    this.left.root.rotation.y -= this.view * 0.125
+    this.left.root.rotation.z += this.view * 1.24
     const swing = Math.sin(Math.PI * this.game.swingProgress)
-    this.right.root.rotation.z += 0.73 * swing
-    this.right.root.position.x -= 0.097 * swing
+    this.right.root.rotation.z += 0.61 * swing
+    this.right.root.rotation.y += 0.094 * swing
+    this.right.root.position.x -= 0.069 * swing
     this.right.root.position.y += 0.078 * swing
     this.right.root.rotation.x -= 0.31 * swing
     this.right.root.position.z -= 0.043 * swing
     const pose = this.right.mitt.morphTargetInfluences!
     pose[1] = T.MathUtils.damp(pose[1]!, this.stroke.active ? 1 : 0, 13, dt)
     this.right.tool.visible = pose[1]! < 0.45
+    this.right.mitt.rotation.y = -Math.PI * 0.5 * pose[1]!
     c.updateWorldMatrix(true, false)
     this.ray.setFromCamera(this.mouse, c)
     const ray = this.ray.ray
@@ -216,6 +322,8 @@ export class DesktopSimulator {
       inspecting,
       false,
       this.turn,
+      c,
+      this.charge,
     )
     this.turn = 0
   }

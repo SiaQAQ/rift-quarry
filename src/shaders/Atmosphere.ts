@@ -1,6 +1,14 @@
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import * as T from 'three'
-import { clock, display, output, palettes, randomSource, type Theme } from './HandcraftedCelRockShader'
+import {
+  clock,
+  display,
+  output,
+  palettes,
+  randomSource,
+  type Theme,
+  type CaveTheme,
+} from './HandcraftedCelRockShader'
 
 // The radial halo and the three frusta share a tint and blend mode. Bake their
 // transforms once. A negative uv.x marks the radial falloff part of the batch.
@@ -62,7 +70,7 @@ export function VolumetricSunbeam(theme: Theme) {
 }
 
 export const pixels = { value: 900 }
-export function SparkleMoteField(theme: Theme) {
+export function SparkleMoteField(theme: CaveTheme) {
   const pos: number[] = [],
     seed = randomSource(173)
   for (let i = 0; i < 240; i++) {
@@ -86,11 +94,17 @@ export function SparkleMoteField(theme: Theme) {
       void main(){
         float f=float(gl_VertexID)*13.193;
         vec3 p=position;
-        p.y=mod(p.y+1.+uTime*(.026+.009*sin(f)),2.)-1.;
+        ${
+          theme === 'misty_shaft'
+            ? 'p.z=mod(p.z+3.+uTime*(.105+.052*sin(f)),3.)-3.;'
+            : theme === 'starlight_dome'
+              ? 'p.y+=.061*sin(f+uTime*.22);'
+              : 'p.y=mod(p.y+1.+uTime*(.026+.009*sin(f)),2.)-1.;'
+        }
         p.x+=.048*sin(uTime*.61+f);
         vAlpha=(.44+.36*sin(uTime*1.65+f))*(1.-smoothstep(.8,1.,abs(p.y)));
         gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);
-        float radius=.004+.002*sin(f*1.3);
+        float radius=${theme === 'starlight_dome' ? '.008' : '.004'}+.002*sin(f*1.3);
         // Project a diameter in metres through the half-height of the viewport.
         gl_PointSize=clamp(radius*uPixels*projectionMatrix[1][1]/gl_Position.w,1.,18.);
       }

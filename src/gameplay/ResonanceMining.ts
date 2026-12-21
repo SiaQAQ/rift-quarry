@@ -1,9 +1,18 @@
 import * as T from 'three'
-import { GEM_IDS, KEYSTONE_GEM_IDS, type GemId, type MineableNodeState } from '../types/contracts'
+import {
+  GEM_IDS,
+  KEYSTONE_GEM_IDS,
+  type GemId,
+  type MineableNodeState,
+  type ToolTier,
+} from '../types/contracts'
 import type { OreSite } from '../assets/Cavern'
 import { GrapplePulse } from './GrapplePulse'
+import { BoomerangThrow } from './BoomerangThrow'
 
+export const CHARGE_SECONDS = 0.48
 export const MIN_STRIKE_SPEED = 0.46
+export const THROW_SPEED = 1.55
 export const CHIP_COUNT = 16
 export const MIN_WALL_DISTANCE = 0.3,
   MAX_WALL_DISTANCE = 2.5
@@ -27,6 +36,11 @@ class Node implements MutableNode {
 }
 class Wave {
   index = -1
+  secondary = -1
+  damage = 1
+  thrown = false
+  charged = false
+  wide = false
   age = 0
   duration = 0.24
   hit = false
@@ -48,6 +62,12 @@ export class ResonanceMining {
   readonly normal = new T.Vector3(0, 0, 1)
   readonly center = new T.Vector3()
   readonly grapple = new GrapplePulse()
+  readonly flight = new BoomerangThrow()
+  tier: ToolTier = 1
+  charge = 0
+  shaft = false
+  private traverse = new T.Vector3()
+  private along = new T.Vector3()
   onHit: ((node: MineableNodeState, step: number) => void) | null = null
   private state: T.Vector4[] = []
   private radius = 1
@@ -65,7 +85,9 @@ export class ResonanceMining {
   count = 0
   right = -1
   left = -1
-  bind(sites: readonly OreSite[], state: T.Vector4[], model: T.Matrix4) {
+  bind(sites: readonly OreSite[], state: T.Vector4[], model: T.Matrix4, shaft = false) {
+    this.grapple.surfaceDrops()
+    this.shaft = shaft
     this.count = Math.min(8, sites.length)
     this.state = state
     for (let i = 0; i < this.count; i++) {
@@ -93,6 +115,7 @@ export class ResonanceMining {
     this.depleted = this.combo = this.comboTime = this.cooldown = this.grace = 0
     this.right = this.left = this.locked = -1
     this.resetSwing()
+    this.flight.reset()
     for (let i = 0; i < this.waves.length; i++) this.waves[i]!.index = -1
     for (let i = 0; i < this.chips.length; i++) this.chips[i]!.life = 0
     for (let i = 0; i < this.count; i++) {
@@ -140,6 +163,7 @@ export class ResonanceMining {
     this.left = left ? this.aim(left) : -1
   }
   resetSwing() {
+    this.charge = 0
     this.sampling = false
     this.armed = true
     this.locked = -1
@@ -147,8 +171,8 @@ export class ResonanceMining {
   }
   // Sample the hammer head, so a small wrist tilt also counts. The latch
   // re-arms only after slowing down; tracking jumps never count as a swing.
-  sampleSwing(dt: number, ray: T.Ray, head: T.Vector3, grip: boolean) {
-    if (!grip || dt <= 0 || dt > 0.1) {
+  sampleSwing(dt: number, ray: T.Ray, head: T.Vector3, trigger: boolean) {
+    if (!trigger || this.flight.active || dt <= 0 || dt > 0.1) {
       this.resetSwing()
       return false
     }
@@ -157,8 +181,14 @@ export class ResonanceMining {
     if (aimed >= 0) {
       this.locked = aimed
       this.grace = 0.115
+      if (this.tier === 2 && this.armed) this.charge = Math.min(1, this.charge + dt / CHARGE_SECONDS)
+    } else if (this.grace <= 0) {
+      this.charge = 0
+      this.locked = -1
     }
-    const movement = head.distanceTo(this.last)
+    const movement = this.delta.subVectors(head, this.last).length()
+    const forward = this.delta.dot(ray.direction),
+      down = -this.delta.y
     this.last.copy(head)
     if (!this.sampling || movement > 0.18) {
       this.sampling = true
@@ -167,14 +197,25 @@ export class ResonanceMining {
     const speed = movement / dt
     if (speed < 0.24) this.armed = true
     if (!this.armed || speed < MIN_STRIKE_SPEED || speed > 5.5) return false
-    const ok = this.strike(ray, head, this.grace > 0 ? this.locked : aimed)
-    if (ok) this.armed = false
+    // A downward flick may be perpendicular to the wall ray. Require
+    // throw speed in that case, so lowering a resting hand is harmless.
+    const flick = speed >= THROW_SPEED && down > 0.58 * movement
+    if (forward < movement * 0.27 && !flick && (!this.shaft || down < movement * 0.52)) return false
+    const index = this.grace > 0 ? this.locked : aimed
+    const target = this.nodes[index]
+    const distant = !!target && head.distanceToSquared(target.world) > 4
+    const thrown = flick || (speed >= THROW_SPEED && (this.shaft || distant))
+    const ok = this.strike(ray, head, index, thrown)
+    if (ok) {
+      this.armed = false
+      this.charge = 0
+    }
     return ok
   }
-  strike(ray: T.Ray, head: T.Vector3, index = this.aim(ray)) {
-    if (this.cooldown > 0 || !this.count) return false
+  strike(ray: T.Ray, head: T.Vector3, index = this.aim(ray), thrown = false, charged = this.charge >= 1) {
+    if (this.cooldown > 0 || this.flight.active || !this.count) return false
     const distance = this.delta.subVectors(ray.origin, this.center).dot(this.normal)
-    if (distance < 0 || distance > MAX_WALL_DISTANCE + 1e-8) return false
+    if (distance < 0 || distance > (thrown ? 4.5 : MAX_WALL_DISTANCE) + 1e-8) return false
     let direct = false
     if (distance < 0.52) {
       let nearest = Infinity
@@ -190,53 +231,98 @@ export class ResonanceMining {
       if (!direct && distance < MIN_WALL_DISTANCE - 1e-8) return false
     }
     const n = this.nodes[index]
-    if (index >= this.count || !n || n.fractured || (n.hp === 1 && this.grapple.available < 5)) return false
+    const full = this.tier === 2 && charged
+    const damage = thrown || full ? 4 : this.tier
+    if (index >= this.count || !n || n.fractured || (n.hp <= damage && this.grapple.available < 5))
+      return false
     for (let i = 0; i < this.waves.length; i++) {
       const w = this.waves[i]!
       if (w.index >= 0) continue
       w.index = index
+      w.thrown = thrown
+      w.charged = full
+      w.damage = damage
+      w.wide = this.tier === 2
+      w.secondary = w.wide ? this.adjacent(index, ray) : -1
       w.start.copy(head)
       w.end.copy(n.world)
       w.age = 0
-      w.duration = direct ? 0 : T.MathUtils.clamp(0.115 + 0.044 * head.distanceTo(n.world), 0.18, 0.27)
+      w.duration = thrown
+        ? this.flight.launch(head, n.world)
+        : direct
+          ? 0
+          : T.MathUtils.clamp(0.115 + 0.044 * head.distanceTo(n.world), 0.18, 0.27)
       w.hit = false
       this.cooldown = 0.325
-      if (direct) this.impact(w)
+      if (!w.duration) this.impact(w)
       return true
     }
     return false
   }
+  private adjacent(index: number, ray: T.Ray) {
+    // A fan strikes one additional visible mine in the same angular sector.
+    const n = this.nodes[index]!
+    this.along.subVectors(n.world, ray.origin).normalize()
+    let best = Infinity,
+      other = -1
+    for (let i = 0; i < this.count; i++) {
+      const m = this.nodes[i]!
+      if (i === index || m.fractured) continue
+      this.traverse.subVectors(m.world, ray.origin).normalize()
+      const cosine = this.traverse.dot(this.along)
+      if (cosine < 0.875) continue
+      const facing = this.traverse.dot(this.normal)
+      if (facing >= -0.001) continue
+      const depth = this.delta.subVectors(this.center, ray.origin).dot(this.normal) / facing
+      if (
+        this.delta.copy(ray.origin).addScaledVector(this.traverse, depth).distanceToSquared(this.center) >
+        this.radius * this.radius
+      )
+        continue
+      const score = 1 - cosine + (0.025 * n.world.distanceTo(m.world)) / this.radius
+      if (score >= best) continue
+      best = score
+      other = i
+    }
+    return other
+  }
   private impact(w: Wave) {
-    const n = this.nodes[w.index]!
     w.hit = true
-    if (n.fractured) return
-    n.hp--
+    this.damage(w.index, w.damage)
+    if (w.secondary >= 0) this.damage(w.secondary, w.charged ? 4 : 2)
+  }
+  private damage(index: number, damage: number) {
+    const n = this.nodes[index]!
+    if (n.fractured || (n.hp <= damage && this.grapple.available < 5)) return
+    n.hp = Math.max(0, n.hp - damage)
     n.flash = 1
     n.fractured = n.hp === 0
     if (!this.comboTime) this.combo = 0
     this.comboTime = 1.65
     this.onHit?.(n, this.combo++ % 5)
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 6; i++) {
       const chip = this.chips[this.cursor++ % CHIP_COUNT]!,
-        a = (i - 1) * 1.17 + 0.115 * Math.sin(this.cursor * 1.63)
+        a = (i - 2.5) * 0.879 + 0.115 * Math.sin(this.cursor * 1.63)
       chip.id = n.gemId
       chip.life = 1
       chip.position.copy(n.world)
-      chip.floor = Math.max(0.12, n.world.y - 0.19)
+      chip.floor = this.shaft ? n.world.y - 0.16 : Math.max(0.12, n.world.y - 0.19)
       this.delta.set(this.normal.z, 0, -this.normal.x)
       if (this.delta.lengthSq() < 0.001) this.delta.set(1, 0, 0)
       chip.velocity
         .copy(this.normal)
         .multiplyScalar(1.35 + 0.24 * Math.cos(this.cursor))
         .addScaledVector(this.delta.normalize(), 1.77 * Math.sin(a))
-      chip.velocity.y += 1.75 * Math.cos(a) + 0.21 * Math.sin(this.cursor * 4.2)
+      if (this.shaft) chip.velocity.z += 1.38 * Math.cos(a)
+      else chip.velocity.y += 1.75 * Math.cos(a) + 0.21 * Math.sin(this.cursor * 4.2)
     }
     if (n.fractured) {
-      this.grapple.scatter(n.gemId, n.world, this.center, this.normal, this.radius, 5)
+      this.grapple.scatter(n.gemId, n.world, this.center, this.normal, this.radius, 5, this.shaft)
       this.depleted++
     }
   }
-  update(dt: number) {
+  update(dt: number, hand = this.flight.start) {
+    this.flight.update(dt, hand)
     this.cooldown = Math.max(0, this.cooldown - dt)
     this.comboTime = Math.max(0, this.comboTime - dt)
     for (let i = 0; i < this.waves.length; i++) {
@@ -263,8 +349,11 @@ export class ResonanceMining {
       if (n.fractured) n.size = Math.max(0, n.size - dt * 6.2)
       const damage = n.fractured ? 0 : 1 - n.hp / n.maxHp
       const hint = (n.isKeystone ? 2 : 0) + (i === this.right || i === this.left ? 1 : 0)
-      this.state[i]!.set(n.flash, n.flash * n.height * 0.051, n.size, damage + hint)
+      this.state[i]!.set(n.flash, n.flash * n.height * 0.084, n.size, damage + hint)
     }
+  }
+  get scale() {
+    return this.radius
   }
   get empty() {
     return this.count > 0 && this.depleted === this.count

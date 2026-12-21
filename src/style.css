@@ -174,6 +174,23 @@ kbd {
 #back {
   color: var(--gold);
 }
+#xr-controls {
+  display: none;
+  position: absolute;
+  bottom: calc(100% + 10px);
+  right: 0;
+  padding: 11px 16px;
+  background: rgba(22, 50, 54, 0.94);
+  border-radius: 14px;
+  font-size: clamp(11px, 2.5vw, 14px);
+  line-height: 1.8;
+}
+#xr-controls strong {
+  color: var(--gold);
+}
+#enter:is(:hover, :focus-visible) + #xr-controls {
+  display: block;
+}
 #enter:before,
 #form:before {
   content: '';
@@ -341,6 +358,7 @@ body:has(#world:active) #intro {
   background: radial-gradient(ellipse 31% 7% at 50% 96%, #0719249e, transparent 95%);
 }
 .specimen h2 {
+  position: relative;
   font:
     600 clamp(15px, 1.14vw, 24px) 'Microsoft YaHei UI',
     sans-serif;
@@ -550,6 +568,9 @@ body:has(#world:active) #intro {
   .brand small {
     display: none;
   }
+  .specimen:before {
+    bottom: max(25%, 54px);
+  }
   .specimen b {
     display: block;
     margin: 1px 0 0;
@@ -638,5 +659,182 @@ body:has(#world:active) #intro {
   .bar span,
   .bar button {
     gap: 4px;
+  }
+}
+#views {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  background: #fff9ece8;
+  border: 1px solid #fff7da91;
+  border-radius: 28px;
+  padding: 4px;
+  box-shadow: 0 4px 21px #60422513;
+  white-space: nowrap;
+}
+#views button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: 22px;
+  font-weight: 600;
+  font-size: 14px;
+}
+#views kbd {
+  color: #8e622d;
+  border-color: #bf955669;
+  padding: 1px 5px;
+}
+#views button:hover {
+  background: #ecd6ac69;
+}
+#views button[aria-pressed='true'] {
+  color: #fff3dc;
+  background: #254b4d;
+}
+#views [aria-pressed='true'] kbd {
+  color: var(--gold);
+  border-color: #ffc95e74;
+}
+.showcase #views {
+  display: none;
+}
+body[data-view='4'] #biome i {
+  background: #7d80b2;
+  border-color: #d6d6ef;
+  box-shadow: 0 0 0 1px #abbae1;
+}
+body[data-view='3'] #biome i {
+  background: #488e83;
+  border-color: #b5eee5;
+  box-shadow: 0 0 0 1px #5cab98;
+}
+@media (max-width: 1330px) {
+  #sim-controls {
+    font-size: 12px;
+    gap: 8px;
+    padding: 0 13px;
+  }
+  #sim-controls span,
+  #sim-controls button {
+    gap: 4px;
+  }
+  #sim-controls kbd {
+    font-size: 11px;
+    padding: 2px 4px;
+  }
+}
+@media (max-width: 1130px) {
+  #views {
+    left: 44%;
+  }
+  #views button {
+    font-size: 13px;
+    padding: 6px 9px;
+  }
+  #tabs {
+    left: 42%;
+    gap: 8px;
+  }
+  #tabs button {
+    padding-inline: 3px;
+  }
+  #biome {
+    display: none;
+  }
+  #link {
+    position: absolute;
+    bottom: 54px;
+    right: 0;
+    height: 32px;
+  }
+}
+@media (max-width: 900px) {
+  #views,
+  #tabs {
+    top: 54px;
+    left: 50%;
+    gap: 2px;
+  }
+  #journey {
+    top: calc(3.7vh + 108px);
+  }
+  #tabs button {
+    padding-inline: 8px;
+    font-size: 13px;
+  }
+  #sim-controls {
+    padding: 7px 8px;
+    max-width: 96vw;
+    height: auto;
+    width: max-content;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+}
+@media (max-width: 780px) {
+  #link {
+    bottom: 83px;
+  }
+  #views,
+  #tabs {
+    top: 45px;
+  }
+  #views button {
+    padding: 5px 8px;
+    font-size: 11px;
+    gap: 3px;
+  }
+  #views kbd {
+    font-size: 11px;
+  }
+  #journey {
+    top: 104px;
+  }
+  #tabs button {
+    padding-inline: 6px;
+    white-space: nowrap;
+    font-size: 12px;
+  }
+  .showcase #link {
+    bottom: 49px;
+  }
+  .specimen h2 {
+    font-size: 12px;
+  }
+}
+@media (max-width: 400px) {
+  #sim-controls {
+    font-size: 10px;
+    gap: 5px;
+  }
+  #tabs button {
+    letter-spacing: 0.03em;
+  }
+}
+/* Keep the tray navigation on the same baseline above tablet width. */
+@media (min-width: 601px) and (max-width: 1130px) {
+  .showcase #link {
+    bottom: 0;
+  }
+  .showcase #review {
+    bottom: 0;
+  }
+}
+@media (max-width: 530px) {
+  .specimen h2:before,
+  .specimen h2:after {
+    display: none;
+  }
+  .specimen h2 {
+    letter-spacing: 0.04em;
+    font-size: clamp(10px, 3.3vw, 12px);
+  }
+  .specimen small {
+    letter-spacing: 0.07em;
   }
 }

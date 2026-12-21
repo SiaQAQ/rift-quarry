@@ -1,11 +1,13 @@
 import * as T from 'three'
 import { Carving, tint, type Paint } from './Carving'
 import { Gems } from './Gems'
+import { verticalCavern } from './VerticalCavern'
 import {
   HandcraftedCelRockShader,
   palettes,
   randomSource,
   type Theme,
+  type CaveTheme,
 } from '../shaders/HandcraftedCelRockShader'
 import { SparkleMoteField, VolumetricSunbeam } from '../shaders/Atmosphere'
 import type { GemId, Vec3Tuple } from '../types/contracts'
@@ -29,7 +31,8 @@ export interface OreSite {
   readonly height: number
 }
 
-export function cavern(theme: Theme) {
+export function cavern(theme: CaveTheme) {
+  if (theme === 'starlight_dome' || theme === 'misty_shaft') return verticalCavern(theme)
   const sites: OreSite[] = []
   const root = new T.Group(),
     c = new Carving(),
@@ -134,16 +137,16 @@ export function cavern(theme: Theme) {
       .pose(x, y - 0.065, z)
       .stone(w, 0.14, 0.81, 7)
   }
-  ore(day ? 'prism_quartz' : 'aurora_emerald', -0.686, -0.55, -0.39, 0.53, -0.23)
+  ore(day ? 'prism_quartz' : 'honey_citrine', -0.686, -0.55, -0.39, 0.53, -0.23)
   ore(day ? 'honey_citrine' : 'nebula_amethyst', 0.515, -0.65, -0.29, 0.43, 0.18)
   ore('nebula_amethyst', -0.719, -0.135, -1.79, 0.43, -0.14)
-  ore(day ? 'prism_quartz' : 'star_sapphire', 0.731, 0.24, -2.37, 0.315, 0.17)
-  ore(day ? 'aurora_emerald' : 'honey_citrine', 0.899, -0.43, -1.26, 0.28, 0.24)
+  ore('prism_quartz', 0.731, 0.24, -2.37, 0.315, 0.17)
+  ore('honey_citrine', 0.899, -0.43, -1.26, 0.28, 0.24)
   ore('prism_quartz', -0.81, -0.44, -4.33, 0.44, -0.15)
   ore('honey_citrine', 0.62, -0.42, -5.61, 0.39, 0.2)
   // The moonstone belongs to the minecart finale. The small foreground
   // specimen uses the same cut and placement, and now awards ordinary quartz.
-  ore(day ? 'prism_quartz' : 'star_sapphire', -0.374, -0.753, -0.37, 0.19, -0.25)
+  ore('prism_quartz', -0.374, -0.753, -0.37, 0.19, -0.25)
   c.paint(stone()).pose(-0.44, -0.857, -0.46).stone(0.49, 0.2, 0.43, 6)
   c.pose(0.52, -0.789, -0.395).stone(0.63, 0.276, 0.47, 7)
   c.pose(-0.53, -0.895, -0.82).stone(0.514, 0.22, 0.47, 6)

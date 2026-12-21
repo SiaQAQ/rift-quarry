@@ -75,6 +75,66 @@ export function room() {
   plaster.position.set(0, 1.45, -0.08)
   plaster.renderOrder = -2
   root.add(plaster)
+  // Simulation-only surfaces are painted before the stencil pass. Physical
+  // floor and ceiling planes are not drawn at all in passthrough.
+  const boards = new T.Mesh(
+    new T.PlaneGeometry(14, 7).rotateX(-Math.PI / 2).translate(0, 0, 3.43),
+    new T.ShaderMaterial({
+      depthWrite: false,
+      uniforms: { brush: { value: brushNoise() } },
+      vertexShader: `varying vec2 p;
+        void main(){p=position.xz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader: `
+        uniform sampler2D brush;
+        varying vec2 p;
+        float panel(float x,float w,float blur){return 1.-smoothstep(w-blur,w+blur,abs(x));}
+        void main(){
+          float row=floor(p.y*4.77);
+          vec2 uv=fract(vec2(p.x*.59+.37*row,p.y*4.77));
+          float grain=texture2D(brush,vec2(p.x*.29,p.y*2.7)).r-.5;
+          float wood=texture2D(brush,vec2(p.x*.16,p.y*1.39)).r-.5;
+          float joint=1.-panel(uv.y-.5,.494,.006);
+          joint+=1.-panel(uv.x-.5,.499,.001);
+          float warmth=fract(sin(row*9.814+floor(p.x*.59+.37*row))*119.05);
+          vec3 col=mix(vec3(.788,.62,.469),vec3(.895,.756,.584),warmth);
+          col+=.088*grain+.076*wood-.103*joint;
+          col-=.082*exp(-abs(p.y)*4.);
+          float sun=p.x+.63*p.y-.26;
+          col+=vec3(.12,.134,.15)*panel(sun,1.02,.08)*(1.-panel(sun,.054,.047))*(1.-panel(p.y-2.37,.043,.053));
+          col-=smoothstep(1.09,3.47,p.x+.23*p.y)*.105;
+          gl_FragColor=vec4(col,1.);
+          ${output}
+        }`,
+    }),
+  )
+  boards.renderOrder = -1
+  const plasterTop = new T.Mesh(
+    new T.PlaneGeometry(14, 7).rotateX(Math.PI / 2).translate(0, 2.9, 3.43),
+    new T.ShaderMaterial({
+      depthWrite: false,
+      uniforms: { brush: { value: brushNoise() } },
+      vertexShader: `varying vec2 p;
+        void main(){p=position.xz;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader: `
+        uniform sampler2D brush;
+        varying vec2 p;
+        void main(){
+          float b=texture2D(brush,p*.73).r-.5;
+          float frame=abs(abs(p.x)-1.33);
+          float trim=abs(p.y-.34);
+          float d=min(frame,trim);
+          vec3 base=mix(vec3(.917,.887,.826),vec3(.7,.712,.71),smoothstep(-2.,2.,p.x));
+          base+=b*.054-.17*exp(-12.*d)-.12*exp(-4.*p.y);
+          vec3 wood=vec3(.708,.535,.396)+.064*b+.115*step(d,.061);
+          vec3 col=mix(wood,base,smoothstep(.094,.098,d));
+          col+=vec3(.072,.082,.11)*exp(-abs(d-.137)*91.);
+          gl_FragColor=vec4(col,1.);
+          ${output}
+        }`,
+    }),
+  )
+  plasterTop.renderOrder = -1
+  root.add(boards, plasterTop)
   const c = new Carving(),
     white: Paint = [0xfffdf1, 0xccc6be],
     wood: Paint = [0xd5a374, 0x91694c]

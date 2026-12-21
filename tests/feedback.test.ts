@@ -71,14 +71,16 @@ it('uses the correct hand and schedules two discrete fracture pulses', () => {
   synth.playStrike(1, false, 'right')
   synth.playStrike(2, true, 'right')
   synth.playGemCollect(1, 'aurora_emerald', 'left')
-  expect(left.mock.calls).toEqual([[0.22, 25]])
+  expect(left.mock.calls).toEqual([[0.48, 45]])
   expect(right.mock.calls).toEqual([
-    [0.08, 22],
-    [0.45, 45],
-    [0.75, 90],
+    [0.18, 28],
+    [0.78, 75],
+    [1, 120],
   ])
-  vi.advanceTimersByTime(126)
-  expect(right.mock.calls[3]).toEqual([0.75, 90])
+  vi.advanceTimersByTime(129)
+  expect(right).toHaveBeenCalledTimes(3)
+  vi.advanceTimersByTime(1)
+  expect(right.mock.calls[3]).toEqual([0.85, 110])
 })
 it('degrades gracefully without audio, haptics, or on disconnection', async () => {
   const s = new PentatonicCrystalSynth()
@@ -90,7 +92,7 @@ it('degrades gracefully without audio, haptics, or on disconnection', async () =
   s.playGemCollect(2, 'honey_citrine', 'left')
   expect(playEffect).toHaveBeenCalledWith(
     'dual-rumble',
-    expect.objectContaining({ duration: 25, strongMagnitude: 0.22 }),
+    expect.objectContaining({ duration: 45, strongMagnitude: 0.48 }),
   )
   s.setController('right', {
     hapticActuators: [
@@ -102,4 +104,42 @@ it('degrades gracefully without audio, haptics, or on disconnection', async () =
     ],
   })
   expect(() => s.playStrike(0, false, 'right')).not.toThrow()
+})
+it('pulses both hands on opening, distinguishes launch from hit, and allows overlapping rebounds', () => {
+  vi.useFakeTimers()
+  const a = new PentatonicCrystalSynth(),
+    left = vi.fn(),
+    right = vi.fn()
+  a.setController('left', { hapticActuators: [{ pulse: left }] })
+  a.setController('right', { vibrationActuator: { pulse: right } })
+  a.playPortalOpen('floor')
+  a.pulseSwing()
+  a.playPulse(2)
+  a.playStrike(1, true, 'left')
+  a.playStrike(0, true, 'right')
+  vi.advanceTimersByTime(130)
+  for (const p of [left, right])
+    expect(p.mock.calls).toEqual([
+      [0.65, 95],
+      [0.35, 30],
+      [1, 120],
+      [0.85, 110],
+    ])
+  a.playStrike(0, true, 'right')
+  a.setController('right', null)
+  a.setController('right', { vibrationActuator: { pulse: right } })
+  vi.advanceTimersByTime(150)
+  expect(right).toHaveBeenCalledTimes(5)
+})
+it('uses the vibration actuator if the browser reports an empty primary actuator', () => {
+  const synth = new PentatonicCrystalSynth(),
+    playEffect = vi.fn()
+  synth.setController('right', { hapticActuators: [{}], vibrationActuator: { playEffect } })
+  synth.pulseSwing()
+  expect(playEffect).toHaveBeenCalledWith('dual-rumble', {
+    duration: 30,
+    startDelay: 0,
+    weakMagnitude: 0.35,
+    strongMagnitude: 0.35,
+  })
 })

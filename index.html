@@ -31,7 +31,13 @@
       </div>
       <nav id="tabs" aria-label="藏品分类">
         <button id="gems" class="selected">主角宝石</button><button id="tools">手套与工具</button>
-        <button id="beacon">星阵信标</button>
+        <button id="beacon">星阵信标</button><button id="encounter">星穹探险</button>
+      </nav>
+      <nav id="views" aria-label="观察方向">
+        <button value="1" aria-pressed="true"><kbd>1</kbd>墙面</button>
+        <button value="2" aria-pressed="false"><kbd>2</kbd>桌面</button>
+        <button value="3" aria-pressed="false"><kbd>3</kbd>深井</button>
+        <button value="4" aria-pressed="false"><kbd>4</kbd>星穹</button>
       </nav>
       <div id="perf" aria-label="实时性能">
         <span><b>–</b>FPS</span><span><b>–</b>DrawCalls</span><span><b>–</b>Triangles</span
@@ -71,10 +77,17 @@
             <path d="M2 7Q2 2 7 2v5Z" fill="currentColor" /></svg
           >画圈</span
         >
-        <span><kbd>F</kbd>敲矿</span><span><kbd>E</kbd>吸宝</span><span><kbd>V</kbd>赏玩</span>
-        <span><kbd>D</kbd>轻按信标</span><span><kbd>WASD</kbd>按住探头</span>
+        <span title="点击矿簇、按 F 或空格敲矿，二阶可按住蓄力"
+          ><kbd>F</kbd><span id="strikeVerb">敲矿</span></span
+        ><span><kbd>T</kbd>掷锤</span><span><kbd>E</kbd>吸宝 / 射击</span><span><kbd>V</kbd>赏玩</span>
+        <span><kbd>D</kbd>轻按信标</span><span><kbd>WASD</kbd>探头</span><span><kbd>R</kbd>回正</span>
         <button id="change"><kbd>B</kbd>换景</button>
-        <button id="enter">进入 MR</button>
+        <button id="enter" aria-describedby="xr-controls">进入 MR</button>
+        <div id="xr-controls" role="tooltip">
+          <strong>Quest 手柄</strong>
+          <div>右侧握画圈 · 右扳机挥锤、快甩或点徽记</div>
+          <div>左扳机吸宝或射击 · 左侧握赏玩 · X 换景</div>
+        </div>
       </div>
       <div class="bar" id="review">
         <span>拖动旋转</span><span>点选放大</span><button id="form">查看单颗</button

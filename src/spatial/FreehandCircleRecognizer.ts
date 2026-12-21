@@ -160,7 +160,8 @@ export class FreehandCircleRecognizer implements ICircleGestureRecognizer {
     const head = Number.isFinite(headHeightY) ? headHeightY : 1.6
     const viewer = valid(viewerPos) ? d.fromArray(viewerPos) : d.set(0, head, 0)
     if (normal.dot(viewer.sub(center)) < 0) normal.negate()
-    if (Math.abs(normal.y) >= 0.55 && (center.y > 1.65 || center.y > head) && normal.y > 0) normal.negate()
+    // Even a high sloped face can lean toward the viewer. Reversing its
+    // front face for classification alone would make the stencil disappear.
     return {
       accepted: true,
       center: center.toArray(),

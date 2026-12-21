@@ -10,7 +10,9 @@ export const nodeTransform = `
   uniform vec4 uNodeState[8];
   vec3 moveNode(vec3 p,vec4 state){
     vec3 shake=vec3(sin(uTime*99.),cos(uTime*83.),0.)*state.y;
-    return aNodeCenter+(p-aNodeCenter)*state.z+shake;
+    float squash=state.x*(.18*cos((1.-state.x)*8.)+.05);
+    vec3 impact=vec3(1.+squash*.76,1.-squash,1.+squash*.51);
+    return aNodeCenter+(p-aNodeCenter)*state.z*impact+shake;
   }
 `
 
@@ -31,7 +33,7 @@ export function HeroCrystalShader(state = nodeStates()) {
       varying float gem,alpha;
       void main(){
         vec4 state=uNodeState[int(aNodeIndex)];
-        float glow=step(2.,state.w)*(.105+.07*sin(uTime*2.8))+step(1.,mod(state.w,2.))*.19;
+        float glow=step(2.,state.w)*(.105+.07*sin(uTime*2.8))+step(1.,mod(state.w,2.))*.36;
         vHit=vec3(state.x,fract(state.w),glow);
         mat3 basis=mat3(modelMatrix);
         vec3 local=moveNode(position,state);
@@ -137,7 +139,7 @@ export function HeroCrystalShader(state = nodeStates()) {
         col=mix(col,vec3(1.,.986,.97),clamp(.42*glint+.38*fres+.15*seam+spark,0.,1.));
         float fissure=1.-smoothstep(.006,.026,abs(p.x+.21*p.y+.078*sin(p.y*13.)+.02*sin(p.y*32.)));
         float crack=vHit.y*(.66*fissure+.36*seam);
-        col=mix(col,vec3(1.,.985,.88),min(.84,vHit.x*.75+crack+vHit.z*(.6+.7*fres)));
+        col=mix(col,vec3(1.,.985,.88),min(.94,vHit.x*.99+crack+vHit.z*(.63+.67*fres)));
         gl_FragColor=vec4(clamp(col,.05,1.),alpha);
         ${output}
       }

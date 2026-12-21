@@ -1,75 +1,16 @@
 import * as T from 'three'
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
+import { ImpactBatch, Ink } from './ImpactBatch'
+import type { CritterSwarm } from './CritterSwarm'
 import { GEM_IDS, type GemId } from '../types/contracts'
+import { cradle } from '../assets/Equipment'
 import { Gems } from '../assets/Gems'
-import { clock, output } from '../shaders/HandcraftedCelRockShader'
 import { pixels } from '../shaders/Atmosphere'
 import { CHIP_COUNT, type ResonanceMining } from './ResonanceMining'
 import { LOOT_CAPACITY } from './GrapplePulse'
 
 const CAPACITY = CHIP_COUNT + LOOT_CAPACITY
-const STARS = LOOT_CAPACITY * 3 + 48 + CHIP_COUNT
+const STARS = LOOT_CAPACITY * 3 + 8 * 26 + CHIP_COUNT
 
-function rings() {
-  // Six soft, hand-cut wave fronts, grouped as two overlapping strikes.
-  const geometry = mergeGeometries(
-    Array.from({ length: 6 }, (_, i) => {
-      const g = new T.PlaneGeometry(2, 2)
-      g.translate(0, 0, i)
-      return g
-    }),
-  )
-  const mat = new T.ShaderMaterial({
-    name: 'Resonance wave',
-    transparent: true,
-    depthWrite: false,
-    uniforms: {
-      uStarts: { value: [new T.Vector4(), new T.Vector4()] },
-      uEnds: { value: [new T.Vector4(), new T.Vector4()] },
-      uTime: clock,
-    },
-    vertexShader: `
-      uniform vec4 uStarts[2],uEnds[2];
-      varying vec2 v;
-      varying float strength,phase;
-      void main(){
-        int slot=int(position.z/3.);
-        float echo=mod(position.z,3.);
-        vec4 a=uStarts[slot],b=uEnds[slot];
-        float t=clamp(a.w-echo*.21,0.,1.);
-        float finish=b.w;
-        strength=step(.0,a.w)*(1.-smoothstep(.34,1.,finish))*(1.-echo*.285)*smoothstep(0.,.09,t);
-        phase=echo*.56;
-        v=position.xy;
-        vec4 p=viewMatrix*vec4(mix(a.xyz,b.xyz,t),1.);
-        float r=.054+min(.37,.080*abs(p.z))*t;
-        r*=1.+finish*.86-echo*.095;
-        p.xy+=position.xy*r;
-        p.z+=min(.13,abs(p.z)*.06);
-        gl_Position=projectionMatrix*p;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      varying vec2 v;
-      varying float strength,phase;
-      void main(){
-        float a=atan(v.y,v.x+.00001);
-        float r=length(v);
-        float lobe=sin(10.*a+phase+uTime*4.);
-        float d=r-.704-lobe*.016-.009*cos(a*7.+phase);
-        float edge=exp(-abs(d)*61.)+.46*exp(-abs(d-.113-.025*lobe)*94.);
-        float mist=exp(-abs(d)*12.);
-        float flecks=pow(.5+.5*cos(a*24.+phase),34.)*exp(-abs(r-.82)*18.);
-        float glow=edge+.38*mist+.83*flecks;
-        vec3 hue=mix(vec3(.94,.65,.23),vec3(1.,.972,.79),smoothstep(.05,.94,glow));
-        gl_FragColor=vec4(hue,min(1.,glow*1.25)*strength);
-        ${output}
-      }
-    `,
-  })
-  return new T.Mesh(geometry, mat)
-}
 function jewels() {
   const g = new Gems().single('prism_quartz', 0, -0.5).build()
   g.material.transparent = true
@@ -123,16 +64,27 @@ export class HarvestEffects {
   readonly root = new T.Group()
   readonly pool = jewels()
   readonly sparkle = sparkleBatch()
-  readonly wave = rings()
+  readonly ink = new ImpactBatch()
+  readonly wave = this.ink.mesh
+  readonly tip = new T.Vector3()
+  readonly muzzle = new T.Vector3()
+  readonly pointer = new T.Vector3()
+  showPointer = false
+  aimEnabled = false
+  charge = 0
+  private trail = Array.from({ length: 9 }, () => new T.Vector3())
+  private cursor = 0
+  private samples = 0
+  private swing = 0
+  private effectPoint = new T.Vector3()
+  private retreat = 0
   readonly inspection = GEM_IDS.map((id) => new Gems().single(id, 0, -0.5).sparkles(0, -0.5, 0, 1).build())
   private pivot = new T.Object3D()
   private pointCount = 0
   private count = 0
-  private burst = Array.from({ length: 3 }, () => ({ p: new T.Vector3(), age: 1 }))
+  private burst = Array.from({ length: 8 }, () => ({ p: new T.Vector3(), age: 1, critter: false }))
   private next = 0
   private angle = 0
-  private startPose = new T.Quaternion()
-  private wrist = new T.Quaternion()
   private viewSize = 0
   private shown = -1
   get inspecting() {
@@ -146,8 +98,13 @@ export class HarvestEffects {
     })
     for (const obj of this.root.children) obj.visible = false
   }
-  collect(point: T.Vector3) {
-    const b = this.burst[this.next++ % 3]!
+  launch() {
+    this.swing = 1
+  }
+  collect(point: T.Vector3, critter = false) {
+    const b = this.burst[this.next++ % this.burst.length]!
+    b.critter = critter
+    if (!critter) this.retreat = 1
     b.p.copy(point)
     b.age = 0
   }
@@ -187,27 +144,20 @@ export class HarvestEffects {
       this.shown = index
       if (index >= 0) {
         this.inspection[index]!.visible = true
-        palm.getWorldQuaternion(this.startPose).invert()
       }
     }
     if (index < 0) return
     const gem = this.inspection[index]!
-    gem.position.set(0.007, 0.115, 0.049).applyMatrix4(palm.matrixWorld)
-    gem.position.y += 0.031 + 0.009 * Math.sin(this.angle * 3)
-    gem.rotation.set(0.15 * Math.cos(this.angle), this.angle, 0.1 * Math.sin(this.angle))
-    // XR carries the actual change of wrist orientation from the moment of
-    // pickup. Desktop viewing uses mouse drag instead of the animated wrist.
-    if (drag === undefined)
-      gem.quaternion.premultiply(palm.getWorldQuaternion(this.wrist).multiply(this.startPose))
-    gem.scale.setScalar(0.156 * this.viewSize)
+    cradle(gem, palm, this.angle, this.viewSize)
   }
   clear() {
     for (let i = 0; i < this.burst.length; i++) this.burst[i]!.age = 1
     for (let i = 0; i < this.inspection.length; i++) this.inspection[i]!.visible = false
     this.shown = -1
-    this.viewSize = 0
+    this.viewSize = this.retreat = this.swing = this.samples = 0
+    this.pool.visible = this.wave.visible = this.sparkle.visible = false
   }
-  update(dt: number, time: number, mine: ResonanceMining) {
+  update(dt: number, time: number, mine: ResonanceMining, swarm?: CritterSwarm) {
     this.count = this.pointCount = 0
     const loot = mine.grapple.loot
     for (let i = 0; i < loot.length; i++) {
@@ -232,22 +182,22 @@ export class HarvestEffects {
     for (let i = 0; i < mine.chips.length; i++) {
       const c = mine.chips[i]!
       if (c.life > 0) {
-        const h = (0.058 + 0.017 * (i % 3)) * Math.min(1, c.life * 3)
-        this.instance(c.position, i + time * 8, h, c.id, 0.24, Math.min(1, c.life * 2), true)
+        const h = (0.083 + 0.021 * (i % 3)) * Math.min(1, c.life * 3)
+        this.instance(c.position, i + time * 8, h, c.id, 0.49, Math.min(1, c.life * 2), true)
         this.star(c.position.x + 0.19 * h, c.position.y + 0.31 * h, c.position.z + 0.18 * h, 0.87 * c.life)
       }
     }
     for (let i = 0; i < this.burst.length; i++) {
       const b = this.burst[i]!
       if (b.age >= 1) continue
-      b.age += dt * 2.35
-      for (let k = 0; k < 16; k++) {
+      b.age += dt * (b.critter ? 1.64 : 2.16)
+      for (let k = 0; k < 26; k++) {
         const a = k * 2.4 + i,
-          r = (0.065 + 0.019 * (k % 5)) * Math.sqrt(b.age)
+          r = (b.critter ? 0.23 : 0.094) * (1 + 0.24 * (k % 5)) * Math.sqrt(b.age)
         this.star(
           b.p.x + Math.cos(a) * r,
           b.p.y + Math.sin(a) * r + b.age * 0.063,
-          b.p.z - 0.041 * Math.sin(a * 3),
+          b.p.z - r * 0.62 * Math.sin(a * 3),
           Math.max(0, 1 - b.age),
         )
       }
@@ -264,18 +214,67 @@ export class HarvestEffects {
       this.sparkle.geometry.attributes.position!.needsUpdate = true
       this.sparkle.geometry.attributes.shine!.needsUpdate = true
     }
-    this.wave.visible = false
-    const u = this.wave.material.uniforms
+    this.drawInk(dt, time, mine, swarm)
+  }
+  private drawInk(dt: number, time: number, mine: ResonanceMining, swarm?: CritterSwarm) {
+    const fx = this.ink
+    fx.begin()
+    const n = mine.nodes[mine.right]
+    if (this.aimEnabled && n && !n.fractured) {
+      fx.add(Ink.guide, this.tip, 0.0028, 0.78, 0, 0.0027, 1, n.world)
+      fx.add(Ink.aim, n.world, 0.59 * n.height * mine.scale, 0.92, time, 0.016)
+    } else if (this.showPointer) fx.add(Ink.aim, this.pointer, 0.039, 0.71, time, 0.004)
+    if (this.aimEnabled && this.charge > 0.04)
+      fx.add(Ink.aim, this.tip, 0.127 - 0.08 * this.charge, 0.76 * this.charge, time * 4)
+    const target = mine.grapple.target
+    if (target && swarm?.focus == null) fx.add(Ink.loot, target.position, 0.082, 0.97, time, 0.019)
+    this.retreat = Math.max(0, this.retreat - dt * 3.6)
+    if (this.retreat > 0)
+      fx.add(Ink.absorb, this.muzzle, 0.025 + 0.089 * this.retreat, Math.min(1, this.retreat * 2), time)
     for (let i = 0; i < mine.waves.length; i++) {
       const w = mine.waves[i]!
-      if (w.index >= 0) this.wave.visible = true
-      u.uStarts!.value[i].set(
-        w.start.x,
-        w.start.y,
-        w.start.z,
-        w.index < 0 ? -1 : w.age / Math.max(0.0001, w.duration),
-      )
-      u.uEnds!.value[i].set(w.end.x, w.end.y, w.end.z, Math.max(0, (w.age - w.duration) / 0.36))
+      if (w.index < 0) continue
+      const fade = Math.max(0, (w.age - w.duration) / 0.36)
+      const strength = 1 - T.MathUtils.smoothstep(fade, 0.2, 1)
+      if (!w.thrown || w.hit) {
+        for (let k = 0; k < 3; k++) {
+          const t = T.MathUtils.clamp(w.age / Math.max(0.0001, w.duration) - 0.196 * k, 0, 1)
+          this.effectPoint.lerpVectors(w.start, w.end, t)
+          fx.add(
+            w.wide ? Ink.fan : Ink.wave,
+            this.effectPoint,
+            0.045 + 0.066 * fade,
+            strength * (0.91 - 0.23 * k) * T.MathUtils.smoothstep(t, 0, 0.12),
+            k * 0.78,
+            (0.108 + 0.08 * fade - 0.017 * k) * t,
+            w.charged ? 2.16 : w.wide ? 1.68 : 1,
+          )
+        }
+      }
+      if (w.hit) {
+        fx.add(Ink.flash, w.end, 0.054, 1.05 * strength, fade, 0.17 + 0.08 * fade)
+        if (w.secondary >= 0) fx.add(Ink.flash, mine.nodes[w.secondary]!.world, 0.057, strength, fade, 0.156)
+      }
     }
+    const p = this.trail[this.cursor]!
+    p.copy(this.tip)
+    this.cursor = (this.cursor + 1) % this.trail.length
+    this.samples = Math.min(this.trail.length, this.samples + 1)
+    this.swing = Math.max(0, this.swing - dt * 1.79)
+    if (this.aimEnabled && (this.swing > 0 || mine.flight.active)) {
+      const power = mine.flight.active ? 0.92 : Math.min(1, this.swing * 2)
+      // The brush crest rides the tip, with connected samples behind it.
+      fx.add(Ink.arc, this.tip, 0.119, power * 1.23, time, 0.025, 1.32)
+      let recent = p
+      for (let j = 1; j < this.samples; j++) {
+        const old = this.trail[(this.cursor - 1 - j + this.trail.length) % this.trail.length]!
+        const length = recent.distanceToSquared(old)
+        if (length > 0.000003 && length < 1)
+          fx.add(Ink.trail, old, 0.022 * (1 - 0.09 * j), power * (1 - 0.102 * j), time, 0, 1, recent)
+        recent = old
+      }
+    }
+    swarm?.draw(fx, time)
+    fx.flush()
   }
 }

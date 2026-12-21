@@ -112,24 +112,24 @@ export class Gems {
         true,
       )
     }
-    return this.sparkles(x, y, z, h)
+    return this.sparkles(x, y, z, h, lean)
   }
-  sparkles(x: number, y: number, z: number, h: number) {
+  sparkles(x: number, y: number, z: number, h: number, lean = 0) {
     for (let i = 0; i < 3; i++) {
       this.flareIndices.push(this.index)
       this.flareCenters.push(...this.center)
     }
-    this.glints.push(
-      x - 0.24 * h,
-      y + 0.68 * h,
-      z + 0.28 * h,
-      x + 0.19 * h,
-      y + 0.31 * h,
-      z + 0.36 * h,
-      x + 0.09 * h,
-      y + 0.88 * h,
-      z + 0.19 * h,
-    )
+    for (const [u, v, w] of [
+      [-0.24, 0.68, 0.28],
+      [0.19, 0.31, 0.36],
+      [0.09, 0.88, 0.19],
+    ] as const) {
+      this.glints.push(
+        x + h * (u * Math.cos(lean) - v * Math.sin(lean)),
+        y + h * (v * Math.cos(lean) + u * Math.sin(lean)),
+        z + h * w,
+      )
+    }
     return this
   }
   build() {

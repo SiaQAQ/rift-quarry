@@ -69,7 +69,7 @@ describe('Safe resonance and merged node state', () => {
     mine.update(0.21)
     expect(mine.nodes[0]!.hp).toBe(2)
     expect(state[0]!.x).toBeGreaterThan(0)
-    expect(mine.chips.filter((c) => c.life > 0)).toHaveLength(3)
+    expect(mine.chips.filter((c) => c.life > 0)).toHaveLength(6)
   })
   it.each([0.299, 2.501, -1])('rejects out-of-band remote swings from %s m', (distance) => {
     const { mine, ray, head } = fixture('honey_citrine', distance)
@@ -81,17 +81,17 @@ describe('Safe resonance and merged node state', () => {
     expect(mine.nodes[0]!.hp).toBe(2)
     expect(mine.aim(new T.Ray(v(2, 1.3, 1), forward))).toBe(-1)
   })
-  it('uses grip, velocity, tracking discontinuity protection, cooldown and re-arming', () => {
+  it('uses trigger, forward velocity, tracking discontinuity protection, cooldown and re-arming', () => {
     const { mine, ray, head } = fixture()
     expect(mine.sampleSwing(0.016, ray, head, false)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head, true)).toBe(false)
-    expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0.002, 0)), true)).toBe(false)
-    expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0.012, 0)), true)).toBe(true)
+    expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.002)), true)).toBe(false)
+    expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.012)), true)).toBe(true)
     mine.update(0.42)
-    expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0.015, 0)), true)).toBe(false)
+    expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.015)), true)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head, true)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0.25, 0)), true)).toBe(false)
-    expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0.017, 0)), true)).toBe(true)
+    expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.017)), true)).toBe(true)
   })
   it.each(['prism_quartz', 'nebula_amethyst'] as const)(
     'fractures %s, ejects five treasures and refreshes on redraw',

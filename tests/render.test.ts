@@ -14,13 +14,46 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
   const paths: Record<string, string[]> = {
     main: ['setAnimationLoop'],
     'core/WebXRSessionManager': ['update', 'aim', 'project'],
+    'core/WorldHintAnchor': ['update'],
+    'audio/PentatonicCrystalSynth': [
+      'buzz',
+      'setController',
+      'tone',
+      'play',
+      'playStrike',
+      'playGemCollect',
+      'pulseSwing',
+      'playPulse',
+      'playPortalOpen',
+      'pulseDrawStroke',
+    ],
+    'assets/Equipment': ['cradle'],
     'core/PerfBudgetHUD': ['record'],
     'spatial/Stroke': ['add', 'update', 'cancel'],
-    'spatial/FreehandCircleRecognizer': ['appendPoint', 'reset'],
-    'spatial/StencilPortalRenderer': ['update', 'getActiveCavePortal'],
+    'spatial/FreehandCircleRecognizer': ['appendPoint', 'reset', 'classify'],
+    'spatial/StencilPortalRenderer': [
+      'update',
+      'getActiveCavePortal',
+      'wallInView',
+      'restoreWall',
+      'setActiveBiome',
+      'setGrandReady',
+    ],
     'sim/DesktopSimulator': ['update'],
     'sim/Room': ['reserveConsole'],
-    'gameplay/QuarryPlay': ['update', 'connect'],
+    'gameplay/QuarryPlay': [
+      'update',
+      'connect',
+      'launch',
+      'returnWall',
+      'loadCavern',
+      'onHit',
+      'shoot',
+      'creatureHit',
+      'onCollect',
+      'message',
+    ],
+    'gameplay/CritterSwarm': ['update', 'motion', 'deploy', 'draw', 'fire', 'impact', 'clear', 'aim'],
     'gameplay/ResonanceMining': [
       'update',
       'focus',
@@ -30,9 +63,15 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'sampleSwing',
       'resetSwing',
       'impact',
+      'damage',
+      'adjacent',
+      'bind',
+      'refresh',
     ],
-    'gameplay/GrapplePulse': ['update', 'aim', 'scatter', 'release'],
-    'gameplay/HarvestEffects': ['update', 'instance', 'inspect', 'star', 'collect'],
+    'gameplay/GrapplePulse': ['update', 'aim', 'scatter', 'release', 'surfaceDrops', 'insideCone'],
+    'gameplay/HarvestEffects': ['update', 'instance', 'inspect', 'star', 'collect', 'launch', 'drawInk'],
+    'gameplay/ImpactBatch': ['begin', 'add', 'flush'],
+    'gameplay/BoomerangThrow': ['update', 'pose', 'launch', 'reset'],
     'gameplay/MiningAdventureEngine': ['registerGemCollected'],
     'assets/DeskBeacon': ['hitsBadge', 'highlight'],
   }
@@ -45,22 +84,69 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
     const path = 'src/' + file + '.ts'
     const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest)
     const checked: string[] = []
-    function inspect(node: ts.Node) {
+    function inspect(node: ts.Node, registeredCallback = false) {
+      if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && !registeredCallback)
+        throw Error(path + ' creates a closure inside a tracked frame: ' + node.getText(source))
       if (ts.isNewExpression(node) || ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node))
         throw Error(path + ' allocates in a frame: ' + node.getText(source))
-      ts.forEachChild(node, inspect)
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+        const method = node.expression.name.text
+        if (
+          ([
+            'clone',
+            'map',
+            'flatMap',
+            'filter',
+            'slice',
+            'splice',
+            'concat',
+            'bind',
+            'fromEntries',
+            'keys',
+            'values',
+            'entries',
+            'toSpliced',
+            'toReversed',
+            'toSorted',
+          ].includes(method) &&
+            // The ore pool's bind method reuses existing vector and uniform arrays.
+            !(method === 'bind' && node.expression.expression.getText(source) === 'this.mine')) ||
+          (method === 'toArray' && node.arguments.length === 0)
+        )
+          throw Error(path + ' creates an implicit frame allocation: ' + node.getText(source))
+      }
+      if (ts.isSpreadElement(node) || ts.isSpreadAssignment(node))
+        throw Error(path + ' spreads data in a tracked frame: ' + node.getText(source))
+      const callback =
+        ts.isPropertyDeclaration(node) ||
+        (ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          node.expression.name.text === 'setAnimationLoop')
+      ts.forEachChild(node, (child) => inspect(child, callback))
     }
     function visit(node: ts.Node) {
-      if (ts.isMethodDeclaration(node) && node.body && node.name.getText(source) === 'update')
+      if (
+        (ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node)) &&
+        node.body &&
+        node.name?.getText(source) === 'update'
+      )
         expect(names, file + ' must cover its frame update').toContain('update')
-      if (ts.isPropertyDeclaration(node) && node.name.getText(source) === 'update' && node.initializer)
-        inspect(node.initializer)
-      const name = ts.isMethodDeclaration(node)
-        ? node.name.getText(source)
-        : file === 'main' && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
-          ? node.expression.name.text
-          : ''
-      if (names.includes(name)) {
+      if (
+        (ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node) || ts.isPropertyAssignment(node)) &&
+        node.name.getText(source) === 'update' &&
+        node.initializer
+      )
+        inspect(node.initializer, true)
+      const name =
+        ts.isMethodDeclaration(node) || ts.isFunctionDeclaration(node) || ts.isPropertyDeclaration(node)
+          ? (node.name?.getText(source) ?? '')
+          : file === 'main' && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+            ? node.expression.name.text
+            : ''
+      if (
+        names.includes(name) &&
+        (!ts.isPropertyDeclaration(node) || (node.initializer && ts.isArrowFunction(node.initializer)))
+      ) {
         checked.push(name)
         inspect(node)
       } else ts.forEachChild(node, visit)
