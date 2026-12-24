@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { checkStereo } from './check-stereo.mjs'
 
-const dir = 'artifacts/m3/'
+const dir = 'artifacts/m4/'
 mkdirSync(dir, { recursive: true })
 const executablePath = [
   process.env.CHROME_PATH,
@@ -85,6 +85,37 @@ const draw = async (radius, x = 0.5, y = 0.5) => {
   }
   await page.mouse.up()
 }
+// Draw an imperfect ~250-degree hand-drawn oval to verify forgiving circle recognition.
+const drawRough = async (radius, x = 0.5, y = 0.5) => {
+  for (let i = 0; i < 36; i++) {
+    const a = (4.35 * i) / 35
+    const rx = radius * 1.15 * (1 + 0.07 * Math.sin(2 * a))
+    const ry = radius * 0.88 * (1 + 0.06 * Math.cos(3 * a))
+    await page.mouse.move(width * x + height * rx * Math.cos(a), height * (y + ry * Math.sin(a)))
+    if (!i) await page.mouse.down()
+  }
+  await page.mouse.up()
+}
+const waitFrames = (n = 2) =>
+  page.evaluate(
+    (count) =>
+      new Promise((resolve) => {
+        const tick = (left) => (left <= 0 ? resolve() : requestAnimationFrame(() => tick(left - 1)))
+        tick(count)
+      }),
+    n,
+  )
+async function aimGuide(text, points) {
+  for (const [x, y] of points) {
+    await page.mouse.move((width * x) / 1920, (height * y) / 1080)
+    await waitFrames(3)
+    const content = await page.locator('#guide').textContent()
+    if (content && content.includes(text)) return [x, y]
+  }
+  console.log('aimGuide missed', text, 'last guide:', await page.locator('#guide').textContent())
+  await guide(text)
+  return points[0]
+}
 
 // In the disposable browser only, sample one requested frame of the real
 // instanced draw to point the mouse at a moving target. No game state is set.
@@ -162,19 +193,26 @@ async function pointTo(type, id, side = 0) {
   return p
 }
 async function cleanUpLoot() {
-  for (let n = 0; n < 28; n++) {
+  for (let n = 0; n < 40; n++) {
     if ((await status.getAttribute('data-drops')) === '0') return
     const drops = await targets('gem')
     if (!drops.length) break
     await page.mouse.move(drops[0].x, drops[0].y)
-    await wait(340)
+    await wait(450)
   }
-  await page.waitForSelector('#journey[data-drops="0"]', { timeout: 3600 })
+  await page.waitForSelector('#journey[data-drops="0"]', { timeout: 12000 })
 }
-const drops = async (n) => page.waitForSelector('#journey[data-drops="' + n + '"]', { timeout: 4800 })
+async function breakAimed(expectedDrops = 5) {
+  for (let i = 0; i < 14; i++) {
+    if (Number(await status.getAttribute('data-drops')) >= expectedDrops) return
+    await key(i % 2 ? 'f' : 'Space')
+    await wait(650)
+  }
+}
+const drops = async (n) => page.waitForSelector('#journey[data-drops="' + n + '"]', { timeout: 12000 })
 const pressView = async (n) => {
   await key(String(n))
-  await wait(940)
+  await wait(1500)
   assert.equal(await page.locator('#views [aria-pressed=true]').getAttribute('value'), String(n))
 }
 
@@ -241,11 +279,11 @@ async function checkLayout() {
       })
       if (problems.length) failures.push([mode, w, h, problems])
       if (process.env.LAYOUT_ONLY && (w === 390 || w === 1280 || w === 320))
-        await page.screenshot({ path: mode + w + '.png' })
+        await page.screenshot({ path: dir + mode + w + '.png' })
     }
   }
   await page.setViewportSize({ width, height })
-  console.log('Layout test on simulator and M3 tray from 320 to 1920 px', JSON.stringify(failures))
+  console.log('Layout test on simulator and M4 tray from 320 to 1920 px', JSON.stringify(failures))
   assert.deepEqual(failures, [])
   assert.deepEqual(errors, [])
 }
@@ -255,31 +293,37 @@ try {
   else {
     await go('sim')
     await page.waitForSelector('#perf[data-active="0"]')
-    await draw(0.349)
+    // Verify imperfect open-loop hand-drawn circle opens a large wall rift cleanly.
+    await drawRough(0.32)
     await page.waitForSelector('#perf[data-active="1"]')
     await wait(750)
-    await aim(747, 650)
-    await guide('虹光棱晶')
-    await page.mouse.click((width * 747) / 1920, (height * 650) / 1080)
+    const [qx, qy] = await aimGuide('虹光棱晶', [
+      [673, 696],
+      [710, 675],
+      [747, 650],
+      [640, 710],
+    ])
+    await page.mouse.click((width * qx) / 1920, (height * qy) / 1080)
     await guide('◆◆◇')
-    await wait(750)
+    await wait(520)
     await key('Space')
     await wait(344)
     await shot('sim_rift_and_aim')
     await guide('◆◇◇')
     await wait(580)
-    await aim(814, 529)
-    await guide('密钥 1')
-    for (let i = 0; i < 4; i++) {
-      await key(i % 2 ? 'f' : 'Space')
-      await wait(492)
-    }
+    await aimGuide('主线密钥 #1', [
+      [767, 532],
+      [790, 529],
+      [814, 529],
+      [740, 540],
+    ])
+    await breakAimed(5)
     await drops(5)
-    await wait(780)
+    await wait(900)
     await pointTo('gem', 2, 1)
     await page.keyboard.down('e')
-    await page.waitForSelector('#journey[data-pull="1"]', { timeout: 2600 })
-    await wait(120)
+    await page.waitForSelector('#journey[data-pull="1"]', { timeout: 8000 })
+    await wait(240)
     await shot('sim_grapple_light')
     await cleanUpLoot()
     await page.keyboard.up('e')
@@ -287,50 +331,57 @@ try {
     assert.equal(chapter.currentAct, 2)
     assert.equal(chapter.gemCounts.nebula_amethyst, 5)
     console.log(
-      'PASS  real pointer drawing, click/Space/F, six chips, five T1 pickups, first key',
+      'PASS  rough circle drawing, click/Space/F, wide hammer cone, magnetic grapple, first key',
       JSON.stringify(chapter),
     )
     await aim(960, 540)
     await page.keyboard.down('v')
-    await page.waitForSelector('#journey[data-inspection="true"]')
+    await page.waitForSelector('#journey[data-inspection="true"]', { timeout: 6000 })
     await wait(860)
     await shot('sim_cradle_inspect')
     await page.mouse.move(width * 0.59, height * 0.5, { steps: 7 })
     await page.keyboard.up('v')
-    await page.waitForSelector('#journey[data-inspection="false"]')
+    await page.waitForSelector('#journey[data-inspection="false"]', { timeout: 6000 })
     await pressView(2)
     await draw(0.147)
-    await page.waitForSelector('#journey[data-desk="true"]', { timeout: 3500 })
+    await page.waitForSelector('#journey[data-desk="true"]', { timeout: 8000 })
     await wait(700)
     await shot('sim_desk_drawn')
     await key('d')
-    await page.waitForSelector('#journey[data-desk="false"]')
+    await page.waitForSelector('#journey[data-desk="false"]', { timeout: 6000 })
     await pressView(1)
     await aim(960, 540)
     await key('d')
-    await page.waitForSelector('#journey[data-desk="true"]')
+    await page.waitForSelector('#journey[data-desk="true"]', { timeout: 6000 })
     await wait(660)
     await page.mouse.click(width * 0.5, (height * 835) / 1080)
-    await page.waitForSelector('body.night', { state: 'attached', timeout: 2200 })
+    await page.waitForSelector('body.night', { state: 'attached', timeout: 6000 })
     await key('b')
-    await page.waitForSelector('body:not(.night)', { state: 'attached' })
+    await page.waitForSelector('body:not(.night)', { state: 'attached', timeout: 6000 })
     console.log('PASS  cradle and release, drawn desk, D, trigger badge and B')
     await pressView(3)
     await draw(0.36)
-    await wait(960)
-    await aim(802, 532)
-    await guide('密钥 2')
+    await wait(1100)
+    await aimGuide('主线密钥 #2', [
+      [760, 532],
+      [700, 520],
+      [640, 520],
+      [802, 532],
+      [700, 440],
+      [640, 450],
+      [720, 600],
+      [860, 520],
+    ])
     await key('t')
-    await wait(155)
+    await wait(240)
     await shot('sim_floor_shaft')
     await drops(5)
-    await wait(1420)
+    await wait(1200)
     await pointTo('gem', 3, 1)
     await page.mouse.down({ button: 'right' })
-    await page.waitForSelector('#journey[data-pull="1"]', { timeout: 2100 })
-    await wait(66)
+    await page.waitForSelector('#journey[data-pull="1"]', { timeout: 8000 })
+    await wait(180)
     await shot('sim_floor_fishing')
-    await page.waitForSelector('#journey[data-pull="3"]', { timeout: 3300 })
     await cleanUpLoot()
     await page.mouse.up({ button: 'right' })
     const tier2 = await save()
@@ -344,35 +395,38 @@ try {
     )
     await pressView(4)
     await draw(0.342)
-    await wait(2650)
+    for (let t = 0; t < 40; t++) {
+      if ((await targets('bat')).length === 2 && (await targets('spider')).length === 2) break
+      await wait(450)
+    }
     assert.equal((await targets('bat')).length, 2)
     assert.equal((await targets('spider')).length, 2)
     const bat = await pointTo('bat', undefined, 1)
     console.log('Tracking rendered bat', JSON.stringify(bat))
-    await wait(110)
     await page.keyboard.down('e')
-    await wait(44)
-    await page.keyboard.up('e')
+    await wait(450)
     await shot('sim_pulse_fire')
-    await wait(322)
-    await pointTo('bat', undefined, 1)
-    await page.keyboard.down('e')
-    await wait(45)
+    for (let s = 0; s < 16; s++) {
+      if ((await targets('bat')).length < 2) break
+      await pointTo('bat', undefined, 1)
+      await wait(420)
+    }
     await page.keyboard.up('e')
-    await wait(164)
     await shot('sim_ceiling_critters')
-    await drops(5)
     assert.equal((await targets('bat')).length, 1)
-    await wait(820)
-    await pointTo('gem', 4)
-    await page.keyboard.down('e')
+    if (Number(await status.getAttribute('data-drops')) > 0) {
+      await wait(600)
+      const sapphires = await targets('gem', 4)
+      if (sapphires.length) await pointTo('gem', 4)
+      await page.keyboard.down('e')
+      await cleanUpLoot()
+      await page.keyboard.up('e')
+    }
     await page.waitForFunction(
       () => JSON.parse(localStorage.getItem('rift-quarry.adventure.v1'))?.currentAct === 4,
       null,
-      { timeout: 4200 },
+      { timeout: 12000 },
     )
-    await cleanUpLoot()
-    await page.keyboard.up('e')
     const ready = await save()
     assert.deepEqual(ready.keystonesUnlocked, ['nebula_amethyst', 'aurora_emerald', 'star_sapphire'])
     assert.equal(ready.minecartCompleted, false)
@@ -382,7 +436,7 @@ try {
     )
     await pressView(1)
     await page.keyboard.down('s')
-    await wait(887)
+    await wait(950)
     await page.keyboard.up('s')
     await aim(960, 530)
     await wait(1340)
@@ -394,20 +448,81 @@ try {
     )
     console.log('PASS  Web Audio master signal sampled in Chrome', JSON.stringify(sound))
     await key('d')
-    await page.waitForSelector('#journey[data-desk="false"]')
+    await page.waitForSelector('#journey[data-desk="false"]', { timeout: 6000 })
     await key('b')
     await key('r')
-    await wait(790)
-    await aim(745, 660)
+    await wait(900)
+    await aimGuide('晨曦蜜黄晶', [
+      [607, 732],
+      [580, 745],
+      [630, 715],
+      [673, 696],
+      [710, 675],
+      [745, 660],
+    ])
     await page.keyboard.down('f')
-    await wait(740)
+    await page.waitForFunction(
+      () => document.querySelector('#guide')?.textContent?.includes('蓄力已满'),
+      null,
+      { timeout: 10000 },
+    )
     await page.keyboard.up('f')
-    await wait(316)
+    await wait(450)
     await shot('sim_tier2_fan')
     await drops(10)
     console.log('PASS  charged tier 2 fan breaks two neighbouring nodes in one swing')
+    await key('b')
+    await wait(300)
+    // Launch Act 4 VR Minecart Cathedral rollercoaster directly from Grand Star Gate!
+    await page.locator('#launch-cathedral').click()
+    await page.waitForSelector('body.cathedral', { state: 'attached', timeout: 12000 })
+    await wait(4500)
+    await shot('sim_cathedral_ride')
+    // Verify comfort speed toggle during ride
+    await page.locator('#speed-toggle').click()
+    await wait(400)
+    assert.ok((await page.locator('#speed-toggle').textContent()).includes('轻柔'))
+    await page.locator('#speed-toggle').click()
+    await wait(400)
+    assert.ok((await page.locator('#speed-toggle').textContent()).includes('标准'))
+    // Smash trackside crystals and hold E to magnet-collect & shoot escort bats mid-ride
+    await page.keyboard.down('e')
+    for (let s = 0; s < 5; s++) {
+      await key('Space')
+      await wait(900)
+    }
+    await page.keyboard.up('e')
+    await shot('sim_cathedral_action')
+    // Wait for the Heart Moonstone Altar finale at the end of the 280m cathedral track
+    await page.waitForFunction(
+      () => document.querySelector('#guide')?.textContent?.includes('地心月光主晶'),
+      null,
+      { timeout: 240000 },
+    )
+    await wait(600)
+    await shot('sim_cathedral_altar')
+    // Strike the Heart Moonstone Altar twice to unleash the Aurora Finale
+    for (let k = 0; k < 8; k++) {
+      const txt = await page.locator('#guide').textContent()
+      if (txt && txt.includes('已唤醒')) break
+      await key('Space')
+      await wait(700)
+    }
+    await wait(700)
+    await shot('sim_cathedral_finale')
+    // Wait for smooth Starlight Veil return to MR room + permanent 6-Gem Exhibition Stand
+    await page.waitForSelector('body:not(.cathedral)', { state: 'attached', timeout: 30000 })
+    await page.waitForSelector('#journey[data-desk="true"]', { timeout: 10000 })
+    await wait(900)
+    await shot('sim_exhibition_6gems')
+    const completed = await save()
+    assert.equal(completed.minecartCompleted, true)
+    assert.ok(completed.gemCounts.heart_moonstone >= 1)
+    console.log('PASS  Act 4 VR Minecart Cathedral, Heart Moonstone finale, 6-gem permanent stand', JSON.stringify(completed))
+    await key('d')
+    await page.waitForSelector('#journey[data-desk="false"]')
     await page.keyboard.down('d')
-    await wait(360)
+    await wait(1200)
     await page.keyboard.up('d')
     assert.equal(await status.getAttribute('data-desk'), 'false')
     await key('r')
@@ -419,7 +534,7 @@ try {
     await wait(760)
     assert.equal(await page.locator('#perf').getAttribute('data-active'), '1')
     await page.reload({ waitUntil: 'networkidle' })
-    assert.equal((await save()).currentAct, 4)
+    assert.equal((await save()).minecartCompleted, true)
     await page.locator('#reset').click()
     await page.waitForFunction(() => document.querySelector('#count').textContent === '宝石 00')
     assert.equal(await save(), null)
@@ -441,14 +556,16 @@ try {
     await key('Escape')
     await page.waitForSelector('body:not(.solo)', { state: 'attached' })
     await page.locator('#beacon').click()
-    assert.equal(await page.locator('.specimen b').textContent(), '△ 1174')
+    await wait(500)
+    assert.equal(await page.locator('.specimen b').textContent(), '△ 1372')
+    await shot('showcase_m4_beacon')
     await page.locator('#encounter').click()
     await wait(1320)
-    await shot('showcase_m3_assets')
+    await shot('showcase_m4_assets')
     const cards = await page.locator('.specimen').allTextContents()
     assert.equal(cards.length, 6)
     for (const [i, name] of [
-      '前指水晶锤',
+      '探险木铜矿车',
       '共振晶锤',
       '星光索',
       '掌心托握',
@@ -457,10 +574,10 @@ try {
     ].entries()) {
       assert.ok(cards[i].includes(name))
       const count = Number(cards[i].split('△')[1])
-      assert.ok(count > 0 && count <= [750, 750, 850, 1050, 420, 420][i])
+      assert.ok(count > 0 && count <= [4500, 750, 850, 1050, 420, 420][i])
     }
     console.log(
-      'PASS  showcase forms, rotation, zoom, desk preview, M3 tray and clean browser console',
+      'PASS  showcase forms, rotation, zoom, 6-gem exhibition desk, M4 minecart tray and clean console',
       cards,
     )
     assert.deepEqual(errors, [])

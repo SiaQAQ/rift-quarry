@@ -62,7 +62,7 @@ describe('Mineral progression and boomerang flight', () => {
     expect(flight.current.distanceTo(head)).toBeLessThan(1e-6)
     expect(hit).toHaveBeenCalledTimes(1)
   })
-  it('allows a deliberate downward flick at a wall, but rejects slow lowering and a lateral tracking jump', () => {
+  it('allows natural downward chops and fast throws, but rejects slow lowering and tracking jumps', () => {
     const mine = new ResonanceMining()
     mine.bind(
       [{ gemId: 'nebula_amethyst', center: [0, 0, -0.52], height: 0.4 }],
@@ -72,22 +72,24 @@ describe('Mineral progression and boomerang flight', () => {
     const ray = aim(mine.nodes[0]!.world),
       head = ray.at(0.14, v())
     expect(mine.sampleSwing(0.014, ray, head, true)).toBe(false)
-    expect(mine.sampleSwing(0.014, ray, head.add(v(0, -0.014)), true)).toBe(false)
+    // Gentle resting drop (~0.18 m/s) is ignored; lateral tracking jump (> 0.24 m) is ignored.
+    expect(mine.sampleSwing(0.014, ray, head.add(v(0, -0.0025)), true)).toBe(false)
     expect(mine.sampleSwing(0.014, ray, head.add(v(0.29)), true)).toBe(false)
+    // Fast downward whip launches the boomerang throw effortlessly.
     expect(mine.sampleSwing(0.014, ray, head.add(v(0, -0.029)), true)).toBe(true)
     expect(mine.flight.active).toBe(true)
     mine.update(mine.flight.outbound, head)
     expect(mine.nodes[0]!.fractured).toBe(true)
     expect(mine.grapple.activeCount).toBe(5)
   })
-  it('allows a brief wobble but clears charge and previous lock after losing the target', () => {
+  it('allows a generous wobble grace window and clears charge and lock after losing the target', () => {
     const { mine, ray, head } = well()
     mine.tier = 2
     for (let i = 0; i < 36; i++) mine.sampleSwing(0.014, ray, head, true)
     const miss = new T.Ray(ray.origin, v(0, 1, 0))
-    mine.sampleSwing(0.04, miss, head, true)
+    mine.sampleSwing(0.09, miss, head, true)
     expect(mine.charge).toBe(1)
-    mine.sampleSwing(0.08, miss, head, true)
+    for (let i = 0; i < 4; i++) mine.sampleSwing(0.08, miss, head, true)
     expect(mine.charge).toBe(0)
     expect(mine.sampleSwing(0.014, miss, head.add(v(0, -0.031)), true)).toBe(false)
   })
@@ -305,15 +307,15 @@ describe('Smart pulse combat', () => {
       }
     },
   )
-  it('respects 12° including the boundary and ignores dead, unspawned or off-axis creatures', () => {
+  it('respects 16° including the boundary and ignores dead, unspawned or off-axis creatures', () => {
     const { swarm } = encounter()
     for (let i = 1; i < 4; i++) swarm.stock[i]!.alive = false
     const c = swarm.stock[0]!,
       ray = new T.Ray(v(), v(0, 0, -1))
-    for (const angle of [0, 11.9, 12, 12.001, 90, 179]) {
+    for (const angle of [0, 12, 15.9, 16, 16.01, 90, 179]) {
       const a = (angle * Math.PI) / 180
       c.world.set(Math.sin(a), 0, -Math.cos(a))
-      expect(swarm.aim(ray)).toBe(angle <= 12 ? c : null)
+      expect(swarm.aim(ray)).toBe(angle <= 16 ? c : null)
     }
     swarm.clear()
     expect(swarm.aim(ray)).toBeNull()

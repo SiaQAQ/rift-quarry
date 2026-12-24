@@ -215,23 +215,30 @@ export class DeskBeacon {
   private z = new T.Vector3()
   private total = -1
   private mode: BiomeId = 'sunlit_canyon'
+  private completed = false
   constructor() {
     if (this.canvas) {
       this.canvas.width = 512
       this.canvas.height = 112
     }
+    // Nodes 0..2: the three main chapter Keystones in their compass sockets.
     for (let i = 0; i < 3; i++) {
       const [x, z] = slots[i]!
       this.stones.node(i, [x, 0.525, z]).single(KEYSTONE_GEM_IDS[i]!, x, 0.298, z, 0.443, 0, 0.33)
       this.stones.state[i]!.z = 0
     }
+    // Nodes 3..5: revealed upon Minecart completion to form the Permanent 6-Gem Exhibition!
+    this.stones.node(3, [-0.46, 0.56, -0.34]).single('prism_quartz', -0.46, 0.38, -0.34, 0.37, 0.08, 0.2)
+    this.stones.node(4, [0.46, 0.56, -0.34]).single('honey_citrine', 0.46, 0.38, -0.34, 0.37, -0.08, -0.2)
+    this.stones.node(5, [0, 0.98, -0.05]).single('heart_moonstone', 0, 0.72, -0.05, 0.54, 0, 0.4)
+    for (let i = 3; i < 6; i++) this.stones.state[i]!.z = 0
     const keys = this.stones.build()
     keys.material.defines = { BEACON: 1 }
     keys.material.transparent = true
     this.root.add(this.chart, keys)
     this.root.name = 'Atlas • A-06'
     this.root.traverse((o) => (o.renderOrder = 3))
-    this.paint(0, 'sunlit_canyon')
+    this.paint(0, 'sunlit_canyon', false)
   }
   align(viewer: T.Vector3, normal: T.Vector3 = up) {
     this.z.subVectors(viewer, this.root.position)
@@ -248,8 +255,8 @@ export class DeskBeacon {
     this.cursor.copy(ray).applyMatrix4(this.inverse)
     return (
       !!this.cursor.intersectPlane(this.plane, this.point) &&
-      Math.abs(this.point.x) < badgeWidth * 0.54 &&
-      Math.abs(this.point.y - badgeY) < badgeHeight * 0.68
+      Math.abs(this.point.x) < badgeWidth * 0.58 &&
+      Math.abs(this.point.y - badgeY) < badgeHeight * 0.78
     )
   }
   highlight(on: boolean) {
@@ -262,19 +269,23 @@ export class DeskBeacon {
       sockets.setComponent(i, lit)
       this.stones.state[i]!.z = lit
     }
+    const exhibition = save.minecartCompleted ? 1 : 0
+    for (let i = 3; i < 6; i++) this.stones.state[i]!.z = exhibition
     let count = 0
     for (let i = 0; i < GEM_IDS.length; i++) count += save.gemCounts[GEM_IDS[i]!]!
-    if (count !== this.total || mode !== this.mode) this.paint(count, mode)
+    if (count !== this.total || mode !== this.mode || save.minecartCompleted !== this.completed)
+      this.paint(count, mode, save.minecartCompleted)
   }
-  private paint(count: number, mode: BiomeId) {
+  private paint(count: number, mode: BiomeId, completed: boolean) {
     this.total = count
     this.mode = mode
+    this.completed = completed
     const ctx = this.canvas?.getContext('2d')
     if (!ctx) return
     const day = mode === 'sunlit_canyon'
     ctx.clearRect(0, 0, 512, 112)
-    ctx.fillStyle = day ? '#18444b' : '#233950'
-    ctx.strokeStyle = '#edcd91'
+    ctx.fillStyle = completed ? '#1d3c4a' : day ? '#18444b' : '#233950'
+    ctx.strokeStyle = completed ? '#ffe194' : '#edcd91'
     ctx.lineWidth = 4
     ctx.beginPath()
     ctx.roundRect(5, 5, 502, 102, 47)
@@ -298,12 +309,12 @@ export class DeskBeacon {
       ctx.arc(65, 49, 14, 0, Math.PI * 2)
       ctx.fill()
     }
-    ctx.font = 'bold 40px "Microsoft YaHei UI", sans-serif'
+    ctx.font = 'bold 38px "Microsoft YaHei UI", sans-serif'
     ctx.fillStyle = '#fff3d1'
     ctx.textBaseline = 'middle'
-    ctx.fillText(day ? '晨曦探索' : '幽蓝矿道', 100, 59)
+    ctx.fillText(completed ? '典藏展台' : day ? '晨曦探索' : '幽蓝矿道', 98, 59)
     ctx.font = '38px "Segoe UI Symbol", sans-serif'
-    ctx.fillText('⇄', 276, 56)
+    ctx.fillText(completed ? '✦' : '⇄', 276, 56)
     ctx.fillStyle = '#aecfc8'
     ctx.fillRect(337, 33, 2, 46)
     ctx.fillStyle = '#99e7de'

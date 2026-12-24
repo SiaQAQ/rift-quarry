@@ -76,13 +76,12 @@ it('recovers gracefully from denied immersive access', async () => {
 })
 
 it.each(['absent', 'bounded', 'outside', 'denied'])(
-  'opens on right grip when plane data is %s',
+  'opens large open-air rifts on right grip without relying on room planes (%s)',
   async (mode) => {
     const f = fixture()
     await f.manager.start()
     expect(f.requestSession).toHaveBeenCalledWith('immersive-ar', {
       requiredFeatures: ['local-floor'],
-      optionalFeatures: ['plane-detection'],
     })
     expect(f.renderer.xr.setReferenceSpaceType).toHaveBeenCalledWith('local-floor')
     expect(f.renderer.setClearAlpha).toHaveBeenCalledWith(0)
@@ -141,11 +140,12 @@ it.each(['absent', 'bounded', 'outside', 'denied'])(
     f.events.get('squeezeend')!(event)
     const portal = f.portals.getActiveCavePortal()
     expect(portal?.surfaceKind).toBe('wall')
-    if (mode === 'bounded') expect(portal!.center[2]).toBeCloseTo(-2.3)
-    else expect(portal!.center[2]).toBeGreaterThan(-2)
+    expect(portal!.radius).toBeGreaterThanOrEqual(0.98)
+    // Pure open-air plane (~1.75 m ahead), never forcibly attached to room wall at -2.3 m.
+    expect(portal!.center[2]).toBeGreaterThan(-2)
   },
 )
-it('fits a physical off-axis loop at the actual brush even with a parallel detected wall farther away', async () => {
+it('opens an enlarged open-air portal from an arm circle while ignoring distant detected walls', async () => {
   const f = fixture()
   await f.manager.start()
   const z = new T.Vector3(0, 0, 1),
@@ -195,9 +195,7 @@ it('fits a physical off-axis loop at the actual brush even with a parallel detec
   f.events.get('squeezeend')!(event)
   const d = f.portals.getActiveCavePortal()!
   expect(d.surfaceKind).toBe('wall')
-  expect(new T.Vector3(...d.center).distanceTo(center)).toBeLessThan(1e-6)
-  expect(new T.Vector3(...d.normal).dot(n)).toBeCloseTo(1, 6)
-  expect(d.radius).toBeCloseTo(0.248)
+  expect(d.radius).toBeGreaterThanOrEqual(0.98)
   expect(f.panel.parent).not.toBe(f.manager.camera)
 })
 

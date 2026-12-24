@@ -6,20 +6,29 @@ function setText(el: Element, value: string) {
   if (el.textContent !== value) el.textContent = value
 }
 
-export function withinBudget(calls: number, triangles: number, active: number) {
-  return (
-    calls <= limits.MR_MAX_DRAW_CALLS &&
-    triangles <= limits.MR_MAX_TRIANGLES &&
-    active <= limits.MAX_ACTIVE_CAVE_PORTALS
-  )
+export function withinBudget(calls: number, triangles: number, active: number, vrMode = false) {
+  return vrMode
+    ? calls <= limits.VR_MAX_DRAW_CALLS && triangles <= limits.VR_MAX_TRIANGLES && active === 0
+    : calls <= limits.MR_MAX_DRAW_CALLS &&
+        triangles <= limits.MR_MAX_TRIANGLES &&
+        active <= limits.MAX_ACTIVE_CAVE_PORTALS
+}
+
+export interface RideGuideSource {
+  readonly active: boolean
+  readonly headline: string
+  readonly detail: string
+  readonly control: string
 }
 
 export class PerfBudgetHUD {
   private game?: QuarryPlay
+  private ride?: () => RideGuideSource | null
   private fps = 0
   private frames = 0
   private start = performance.now()
   private active = 0
+  private vrMode = false
   private calls = 0
   private triangles = 0
   private panel = document.querySelector<HTMLElement>('#perf')!
@@ -29,35 +38,39 @@ export class PerfBudgetHUD {
   private chapter = document.querySelector('#act')!
   private count = document.querySelector('#count')!
   private level = document.querySelector('#level')!
+  private keysEl = document.querySelector('#keystones')
   private guide = document.querySelector('#guide')!
+  private detailEl = document.querySelector('#guide-detail')
   private formatter = new Intl.NumberFormat('en-US')
   private ctx = document.createElement('canvas').getContext('2d')!
   private map = new T.CanvasTexture(this.ctx.canvas)
   readonly xrPanel = new T.Mesh(
-    new T.PlaneGeometry(0.59, 0.188),
+    new T.PlaneGeometry(0.62, 0.24),
     new T.MeshBasicMaterial({ map: this.map, transparent: true, depthTest: false, depthWrite: false }),
   )
   constructor() {
     this.ctx.canvas.width = 512
-    this.ctx.canvas.height = 163
+    this.ctx.canvas.height = 198
     this.map.colorSpace = T.SRGBColorSpace
     this.map.generateMipmaps = false
     this.map.minFilter = T.LinearFilter
     this.xrPanel.renderOrder = 3
 
     this.xrPanel.visible = false
-    window.setInterval(() => this.publish(), 500)
+    window.setInterval(() => this.publish(), 320)
     window.setInterval(() => this.display(), 100)
   }
-  attach(game: QuarryPlay) {
+  attach(game: QuarryPlay, ride?: () => RideGuideSource | null) {
     this.game = game
+    this.ride = ride
     this.display()
   }
-  record(renderer: T.WebGLRenderer, active: number) {
+  record(renderer: T.WebGLRenderer, active: number, vrMode = false) {
     this.frames++
     this.calls = renderer.info.render.calls
     this.triangles = renderer.info.render.triangles
     this.active = active
+    this.vrMode = vrMode
   }
   private publish() {
     if (!this.frames) return
@@ -68,72 +81,112 @@ export class PerfBudgetHUD {
     this.display()
     if (!this.xrPanel.visible) return
     const g = this.ctx
-    const ok = withinBudget(this.calls, this.triangles, this.active)
+    const ok = withinBudget(this.calls, this.triangles, this.active, this.vrMode)
     const game = this.game,
       state = game?.engine.getState()
-    g.clearRect(0, 0, 512, 163)
-    g.fillStyle = 'rgba(24,49,59,.84)'
+    const ride = this.ride?.()
+    const info =
+      ride && ride.active
+        ? ride
+        : game?.guidance(true) ?? {
+            headline: '按住右握键，在身前画一圈',
+            detail: '画圈打开裂隙进入晶窟',
+            control: '右握画圈 · 轻挥敲矿 · 左扳机吸宝',
+          }
+    const keys = state?.keystonesUnlocked.length ?? 0
+    const moon = state?.minecartCompleted ? '★' : '☆'
+    const keyTrack = '◆'.repeat(keys) + '◇'.repeat(3 - keys) + ' ' + moon
+    g.clearRect(0, 0, 512, 198)
+    g.fillStyle = 'rgba(20,44,52,.88)'
+    g.strokeStyle = 'rgba(255,218,144,.45)'
+    g.lineWidth = 3
     g.beginPath()
-    g.roundRect(0, 0, 512, 163, 13)
+    g.roundRect(3, 3, 506, 192, 16)
     g.fill()
-    g.font = '21px sans-serif'
-    g.fillStyle = ok ? '#9ae6c6' : '#ffb985'
-    g.fillText(
-      this.fps +
-        ' FPS   ' +
-        this.calls +
-        ' DrawCalls   ' +
-        this.triangles +
-        ' Triangles    ' +
-        (ok ? '预算内' : '超预算'),
-      15,
-      27,
-      482,
-    )
+    g.stroke()
+    // Header row: Chapter + Keystones + Gems + compact perf pill
+    g.font = 'bold 20px "Microsoft YaHei UI", sans-serif'
     g.fillStyle = '#ffdf98'
     g.fillText(
-      '第 ' +
-        state?.currentAct +
-        ' 幕     宝石 ' +
-        game?.inventory +
-        '     工具 ' +
-        state?.grappleTier +
-        ' 级    ' +
-        (game?.location ?? '手动探索'),
-      15,
-      57,
-      482,
+      (ride?.active ? '第四幕 · 晶窟矿车大圣殿' : '第' + '一二三四'[(state?.currentAct ?? 1) - 1] + '幕 · ' + (game?.location ?? '晨曦明窟')),
+      16,
+      30,
+      260,
     )
-    g.fillStyle = '#fff9e6'
-    g.fillText(game?.guide(true) ?? '', 15, 88, 482)
     g.font = '18px sans-serif'
-    g.fillStyle = '#cedfe0'
-    g.fillText(
-      state?.hammerTier === 2
-        ? '右握画圈  ·  右扳机蓄力挥锤、快甩或点徽记'
-        : '右握画圈   ·   右扳机挥锤、快甩或点徽记',
-      15,
-      120,
-      482,
-    )
-    g.fillText('左扳机吸宝或射击   ·   左握赏玩   ·   X 换景', 15, 148, 482)
+    g.fillStyle = '#bfeae5'
+    g.fillText('主晶 ' + keyTrack + '   宝石 ' + (game?.inventory ?? 0), 16, 56, 360)
+    g.font = '15px Consolas, monospace'
+    g.fillStyle = ok ? '#8fe6be' : '#ffb985'
+    g.fillText(this.fps + 'fps · ' + this.calls + 'dc', 388, 30, 112)
+    // Divider
+    g.fillStyle = 'rgba(255,223,152,.22)'
+    g.fillRect(16, 68, 480, 1.5)
+    // Primary action headline
+    g.font = 'bold 23px "Microsoft YaHei UI", sans-serif'
+    g.fillStyle = '#fffaf0'
+    g.fillText(info.headline, 16, 102, 480)
+    // Location effect & next-step roadmap explanation
+    g.font = '17px "Microsoft YaHei UI", sans-serif'
+    g.fillStyle = '#f8d994'
+    g.fillText(info.detail, 16, 136, 480)
+    // Contextual control cue
+    g.font = '16px "Microsoft YaHei UI", sans-serif'
+    g.fillStyle = '#c5e2e0'
+    g.fillText('操作：' + info.control, 16, 174, 480)
     this.map.needsUpdate = true
   }
   private display() {
     const game = this.game
+    const ride = this.ride?.()
     if (game) {
       const state = game.engine.getState()
-      setText(this.chapter, '第' + '一二三四'[state.currentAct - 1] + '幕')
+      const view = document.body.dataset.view
+      const info = ride && ride.active ? ride : game.guidance(false, view)
+      setText(this.chapter, ride?.active ? '第四幕 · 矿车' : '第' + '一二三四'[state.currentAct - 1] + '幕')
       setText(this.count, '宝石 ' + String(game.inventory).padStart(2, '0'))
       setText(this.level, state.grappleTier === 1 ? '工具 Ⅰ' : '工具 Ⅱ')
+      if (this.keysEl) {
+        const k = state.keystonesUnlocked.length
+        setText(
+          this.keysEl,
+          '主晶 ' + '◆'.repeat(k) + '◇'.repeat(3 - k) + (state.minecartCompleted ? ' ★' : ' ☆'),
+        )
+      }
       const tool = document.querySelector('#strikeVerb')
       if (tool) setText(tool, state.hammerTier === 2 ? '长按蓄力' : '敲矿')
-      setText(this.guide, game.guide(false, document.body.dataset.view) + (game.saved ? '' : ' · 仅本局保存'))
+      setText(this.guide, info.headline + (game.saved ? '' : ' · 仅本局保存'))
+      if (this.detailEl) setText(this.detailEl, info.detail)
+      const next = ride?.active ? 'done' : game.nextSpatialTarget()
+      const mapView: Record<string, string> = { wall: '1', desk: '2', floor: '3', ceiling: '4' }
+      const recVal = mapView[next] ?? ''
+      for (const btn of document.querySelectorAll<HTMLButtonElement>('#views button')) {
+        const rec = btn.value === recVal && btn.getAttribute('aria-pressed') !== 'true'
+        if (btn.dataset.recommended !== String(rec)) btn.dataset.recommended = String(rec)
+        const unlocked =
+          btn.value === '1' ||
+          (btn.value === '2' && state.currentAct >= 2) ||
+          (btn.value === '3' && state.currentAct >= 2) ||
+          (btn.value === '4' && state.currentAct >= 3)
+        if (btn.dataset.unlocked !== String(unlocked)) btn.dataset.unlocked = String(unlocked)
+      }
+      const gateBtn = document.querySelector<HTMLButtonElement>('#launch-cathedral')
+      if (gateBtn) {
+        const showGate = state.currentAct === 4 && !ride?.active
+        gateBtn.hidden = !showGate
+        setText(gateBtn, state.minecartCompleted ? '★ 重温矿车' : '★ 跃入星门')
+      }
+      const speedBtn = document.querySelector<HTMLButtonElement>('#speed-toggle')
+      if (speedBtn) {
+        speedBtn.hidden = !ride?.active
+        setText(speedBtn, state.comfortSpeed === 'gentle' ? '速度：轻柔慢速' : '速度：标准观光')
+      }
       const data = this.ui.dataset
       if (data.pull !== String(game.pullCount)) data.pull = String(game.pullCount)
       if (data.drops !== String(game.available)) data.drops = String(game.available)
       if (data.inspection !== String(game.inspecting)) data.inspection = String(game.inspecting)
       if (data.desk !== String(game.beaconVisible)) data.desk = String(game.beaconVisible)
+      if (data.cathedral !== String(!!ride?.active)) data.cathedral = String(!!ride?.active)
     }
     if (!this.fps) return
     const sample: PerfBudgetSnapshot = {
@@ -141,7 +194,7 @@ export class PerfBudgetHUD {
       drawCalls: this.calls,
       triangles: this.triangles,
       activePortals: this.active,
-      withinBudget: withinBudget(this.calls, this.triangles, this.active),
+      withinBudget: withinBudget(this.calls, this.triangles, this.active, this.vrMode),
     }
     setText(this.numbers[0]!, String(sample.fps))
     setText(this.numbers[1]!, String(sample.drawCalls))

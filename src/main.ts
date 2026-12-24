@@ -10,6 +10,7 @@ import { AssetShowcase } from './sim/AssetShowcase'
 import { WebXRSessionManager } from './core/WebXRSessionManager'
 import { PerfBudgetHUD } from './core/PerfBudgetHUD'
 import { QuarryPlay } from './gameplay/QuarryPlay'
+import { MinecartAdventure } from './gameplay/MinecartAdventure'
 
 const canvas = document.querySelector<HTMLCanvasElement>('#world')!
 const renderer = new T.WebGLRenderer({ canvas, alpha: true, stencil: true, antialias: true })
@@ -18,8 +19,11 @@ const scene = new T.Scene()
 const renderSize = new T.Vector2()
 scene.background = null
 const hud = new PerfBudgetHUD()
-const desktopCamera = new T.PerspectiveCamera(56, 1, 0.025, 70)
-let portals: StencilPortalRenderer | undefined, stroke: Stroke | undefined, sim: DesktopSimulator | undefined
+const desktopCamera = new T.PerspectiveCamera(56, 1, 0.025, 95)
+let portals: StencilPortalRenderer | undefined,
+  stroke: Stroke | undefined,
+  sim: DesktopSimulator | undefined,
+  minecart: MinecartAdventure | undefined
 let showcase: AssetShowcase | undefined, xr: WebXRSessionManager | undefined
 function refresh() {
   const vision = document.querySelector<HTMLButtonElement>('#views [aria-pressed=true]')?.value
@@ -35,41 +39,51 @@ function refresh() {
     showFloor = floor && !fallback,
     showSky = sky && !fallback
   const day = stroke?.theme === 'sunlit_canyon'
-  document.body.classList.toggle('opened', inView || (!floor && !sky && !!portals?.getDeskBeacon()))
+  const inCathedral = !!minecart?.inCathedral
+  document.body.classList.toggle('cathedral', inCathedral)
+  document.body.classList.toggle('opened', inCathedral || inView || (!floor && !sky && !!portals?.getDeskBeacon()))
   document.body.classList.toggle('night', !day)
   document.querySelector('#intro h2')!.textContent = floor
-    ? '在脚下画一个圈'
+    ? '在脚下画一个圈 · 开启雾霭深井'
     : sky
-      ? '向星空画一个圈'
+      ? '向星空画一个圈 · 开启午夜星穹'
       : desk
-        ? '在桌上画个小圈'
-        : '在墙上画一个圈'
+        ? '在桌上画个圈 · 召唤星阵罗盘'
+        : '随手画一个圈 · 开启晨曦矿洞'
   document.querySelector('#intro p')!.textContent = desk
-    ? '按住鼠标左键，在桌面画出信标的位置'
-    : '按住鼠标左键，沿光点画出一道裂隙'
+    ? '按住鼠标左键拖圈（不必很圆），召唤主晶进度罗盘与换景徽记'
+    : floor
+      ? '按住鼠标左键拖圈，开采【极光海绿晶】将工具升级至二阶'
+      : sky
+        ? '按住鼠标左键拖圈，击落飞入房间的晶怪获取【午夜星蓝宝】'
+        : '按住鼠标左键拖出一个大致的圈即可破壁开洞，开采【星云紫晶】'
   document.body.dataset.view = vision
-  document.querySelector('#chinese')!.textContent = grand
-    ? '终极星门'
-    : showFloor
-      ? '雾霭深井'
-      : showSky
-        ? '午夜星穹'
-        : showTable
-          ? '星阵信标'
-          : day
-            ? '晨曦探索'
-            : '幽蓝矿道'
-  document.querySelector('#english')!.textContent = grand
-    ? '星门就绪  /  STAR GATE'
-    : showFloor
-      ? '地面  /  MISTY SHAFT'
-      : showSky
-        ? '天穹  /  STARLIGHT'
-        : showTable
-          ? '桌面  /  BEACON'
-          : day
-            ? '手动探索  /  SUNLIT'
-            : '矿道预览  /  TWILIGHT'
+  document.querySelector('#chinese')!.textContent = inCathedral
+    ? '晶窟大圣殿'
+    : grand
+      ? '终极星门'
+      : showFloor
+        ? '雾霭深井'
+        : showSky
+          ? '午夜星穹'
+          : showTable
+            ? '星阵展台'
+            : day
+              ? '晨曦明窟'
+              : '幽蓝矿道'
+  document.querySelector('#english')!.textContent = inCathedral
+    ? '矿车过山车  /  CATHEDRAL'
+    : grand
+      ? '星门就绪  /  STAR GATE'
+      : showFloor
+        ? '地面  /  MISTY SHAFT'
+        : showSky
+          ? '天穹  /  STARLIGHT'
+          : showTable
+            ? '桌面  /  EXHIBITION'
+            : day
+              ? '墙面  /  SUNLIT'
+              : '墙面  /  TWILIGHT'
 }
 
 if (new URLSearchParams(location.search).get('showcase') === '1') {
@@ -77,15 +91,28 @@ if (new URLSearchParams(location.search).get('showcase') === '1') {
 } else {
   portals = new StencilPortalRenderer(scene)
   const game = new QuarryPlay(scene, portals)
-  hud.attach(game)
+  minecart = new MinecartAdventure(scene, game)
+  minecart.onSwapScene = (inCathedral) => {
+    sim?.setCathedralMode(inCathedral)
+    xr?.setCathedralMode(inCathedral)
+    portals!.root.visible = !inCathedral && !!portals!.getActiveCavePortal()
+    portals!.beacon.root.visible = !inCathedral && !!portals!.getDeskBeacon()
+    refresh()
+  }
+  minecart.onFinished = () => refresh()
+  game.onEnterCathedral = () => void minecart?.start()
+  hud.attach(game, () => (minecart ? minecart.guideInfo() : null))
   game.onWorld = refresh
   stroke = new Stroke(scene, portals, refresh, game)
-  sim = new DesktopSimulator(scene, desktopCamera, stroke, canvas, game, refresh)
-  xr = new WebXRSessionManager(renderer, scene, sim, stroke, portals, hud, game)
+  sim = new DesktopSimulator(scene, desktopCamera, stroke, canvas, game, refresh, minecart)
+  xr = new WebXRSessionManager(renderer, scene, sim, stroke, portals, hud, game, minecart)
   const unlock = () => void game.feedback.unlockFromGesture()
   window.addEventListener('pointerdown', unlock, { once: true, capture: true })
   window.addEventListener('keydown', unlock, { once: true })
-  document.querySelector<HTMLButtonElement>('#reset')!.onclick = () => {
+  const resetBtn = document.querySelector<HTMLButtonElement>('#reset')!
+  resetBtn.onclick = () => {
+    resetBtn.blur()
+    minecart?.abort()
     game.resetProgress()
     if (stroke) stroke.guide.visible = !portals?.getActiveCavePortal()
     refresh()
@@ -94,7 +121,23 @@ if (new URLSearchParams(location.search).get('showcase') === '1') {
     unlock()
     void xr?.start()
   }
-  document.querySelector<HTMLButtonElement>('#change')!.onclick = () => stroke?.toggle()
+  const changeBtn = document.querySelector<HTMLButtonElement>('#change')!
+  changeBtn.onclick = () => {
+    changeBtn.blur()
+    stroke?.toggle()
+  }
+  const launchBtn = document.querySelector<HTMLButtonElement>('#launch-cathedral')!
+  launchBtn.onclick = () => {
+    launchBtn.blur()
+    unlock()
+    minecart?.start()
+  }
+  const speedBtn = document.querySelector<HTMLButtonElement>('#speed-toggle')!
+  speedBtn.onclick = () => {
+    speedBtn.blur()
+    unlock()
+    minecart?.toggleSpeed()
+  }
   refresh()
 }
 function resize() {
@@ -112,7 +155,7 @@ renderer.setAnimationLoop((now, frame) => {
   const dt = T.MathUtils.clamp((now - last) * 0.001, 0, 0.08)
   last = now
   clock.value += dt
-  const immersive = xr?.mode === 'mr_passthrough' ? xr : undefined
+  const immersive = xr?.mode === 'mr_passthrough' || xr?.mode === 'vr_cathedral' ? xr : undefined
   pixels.value = renderer.xr.isPresenting
     ? renderer.xr.getCamera().cameras[0]?.viewport?.w ||
       renderer.getRenderTarget()?.height ||
@@ -121,7 +164,8 @@ renderer.setAnimationLoop((now, frame) => {
   if (immersive && frame) immersive.update(frame, dt, clock.value)
   else sim?.update(dt, clock.value)
   stroke?.update(dt)
-  portals?.update(dt, clock.value)
+  const inCathedral = !!minecart?.inCathedral
+  if (!inCathedral) portals?.update(dt, clock.value)
   renderer.render(scene, immersive?.camera ?? showcase?.camera ?? desktopCamera)
-  hud.record(renderer, portals?.getActiveCavePortal() ? 1 : 0)
+  hud.record(renderer, !inCathedral && portals?.getActiveCavePortal() ? 1 : 0, inCathedral)
 })

@@ -169,6 +169,41 @@ try {
     check(biome + ' stereo upper bound', maxCalls, budget.MR_MAX_DRAW_CALLS, 'draw calls')
     check(biome + ' stereo upper bound', maxTriangles, budget.MR_MAX_TRIANGLES)
   }
+
+  // M4 VR Cathedral & A-08 Minecart budget audit.
+  const { createCathedralCurve } = await load('gameplay/MinecartTrackController')
+  const { buildCrystalCathedral, buildRailTrack, comfortOverlay, minecartCockpit } = await load('assets/Cathedral')
+  const curve = createCathedralCurve()
+  const cart = minecartCockpit()
+  const rails = buildRailTrack(curve)
+  check('A-08 explorer minecart + curved rail track', triangles(cart) + triangles(rails), 4500)
+  const cathedral = buildCrystalCathedral(curve)
+  const vrScene = new Scene()
+  const veil = comfortOverlay()
+  veil.visible = true
+  const vrLeft = hands('left'),
+    vrRight = hands('right')
+  const vrFx = new HarvestEffects()
+  vrFx.pool.visible = vrFx.sparkle.visible = vrFx.wave.visible = true
+  const vrSwarm = new CritterSwarm()
+  vrSwarm.root.visible = true
+  vrSwarm.spiders.visible = false
+  vrScene.add(cathedral.root, cart, vrLeft.root, vrRight.root, vrFx.root, vrSwarm.root, veil, hud)
+  let vrCalls = 0,
+    vrTris = 0
+  vrScene.traverseVisible((o) => {
+    if (!o.isMesh && !o.isPoints) return
+    const m = o.material
+    assert.ok(!Array.isArray(m), 'Unexpected multi-material object in VR Cathedral')
+    assert.equal(o.castShadow, false, 'Realtime shadow caster in VR: ' + o.name)
+    assert.notEqual(m.side, 1, 'Inverted hull in VR: ' + m.name)
+    const passes = m.transparent && m.side === 2 && !m.forceSinglePass ? 2 : 1
+    vrCalls += passes
+    if (o.isMesh) vrTris += passes * trianglesOfMesh(o)
+  })
+  console.log('INFO  crystal_cathedral VR ride', vrCalls * 2, 'draws,', vrTris * 2, 'triangles')
+  check('crystal_cathedral VR stereo upper bound', vrCalls * 2, budget.VR_MAX_DRAW_CALLS, 'draw calls')
+  check('crystal_cathedral VR stereo upper bound', vrTris * 2, budget.VR_MAX_TRIANGLES)
 } finally {
   await server.close()
 }

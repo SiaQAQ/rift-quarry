@@ -7,11 +7,12 @@ import { triangles } from '../assets/Carving'
 import { glove, grapple, hammer, cradle } from '../assets/Equipment'
 import { critters } from '../assets/Critters'
 import { sampleRock } from '../assets/Cavern'
+import { minecartCockpit } from '../assets/Cathedral'
 
 const names = ['虹光棱晶', '晨曦蜜黄晶', '星云紫晶', '极光海绿晶', '午夜星蓝宝', '地心月光主晶']
 const props = ['左手 · 帆布手套', '右手 · 帆布手套', '手工水晶锤', '木铜光索器', '晨曦切面岩', '幽蓝切面岩']
 const encounter = [
-  '前指水晶锤 · 一阶',
+  '探险木铜矿车',
   '共振晶锤 · 二阶',
   '星光索 · 二阶',
   '掌心托握 · 星云紫晶',
@@ -19,7 +20,7 @@ const encounter = [
   '星晶小蛛',
 ]
 const catalogue = [
-  'CRYSTAL HAMMER  I',
+  'EXPLORER MINECART  A-08',
   'RESONANCE HAMMER  II',
   'STARLIGHT TETHER  II',
   'PALM STUDY',
@@ -87,8 +88,9 @@ export class AssetShowcase {
     const beacon = new DeskBeacon(),
       sample = new MiningAdventureEngine()
     for (const id of KEYSTONE_GEM_IDS) sample.registerGemCollected(id)
+    sample.completeMinecartRun()
     beacon.sync(sample.getState(), 'sunlit_canyon')
-    this.trays.push([mount(beacon.root, 1.87, 0, 0.39, 0, 0.056)])
+    this.trays.push([mount(beacon.root, 1.38, 0, 0.39, 0, 0.06)])
     const palm = new T.Group(),
       mitt = glove('left', true)
     mitt.morphTargetInfluences![0] = 1
@@ -96,7 +98,7 @@ export class AssetShowcase {
     cradle(gem, palm, 0.39)
     palm.add(mitt, gem)
     this.trays.push([
-      mount(hammer(1), 1.11, -0.16, 0.19, 1.12),
+      mount(minecartCockpit(), 1.08, 0, 0.22, 0.52),
       mount(hammer(2), 1.11, -0.16, 0.19, 1.12),
       mount(grapple(true, 2), 0.82, -0.66, -0.28, -0.05, -0.135),
       mount(palm, 1.02, 0.75, -1.15, 0.065),

@@ -136,6 +136,21 @@ export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
     this.tone(f * 0.5, 0.052, 0.11, 0, 0.002, 0.68)
     buzz(this.controllers.left, 0.35, 30)
   }
+  playGrappleCast() {
+    this.tone(392, 0.095, 0.24, 0, 0.005, 1.48)
+    this.tone(783.99, 0.055, 0.28, 0.02, 0.008, 1.18)
+    buzz(this.controllers.left, 0.35, 30)
+  }
+  playFinaleChord() {
+    buzz(this.controllers.left, 0.85, 110)
+    buzz(this.controllers.right, 0.85, 110)
+    this.tone(261.625, 0.16, 3.6, 0, 0.04)
+    this.tone(392, 0.14, 3.4, 0.06, 0.04)
+    this.tone(523.25, 0.15, 3.2, 0.12, 0.03)
+    this.tone(659.25, 0.13, 3.0, 0.2, 0.03)
+    this.tone(783.99, 0.12, 2.8, 0.28, 0.03)
+    this.tone(1046.5, 0.11, 2.6, 0.36, 0.04)
+  }
   playPortalOpen(surface: SurfaceKind) {
     buzz(this.controllers.right, 0.65, 95)
     buzz(this.controllers.left, 0.65, 95)

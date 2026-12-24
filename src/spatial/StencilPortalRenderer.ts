@@ -58,7 +58,7 @@ export class StencilPortalRenderer implements IPortalRenderer {
     if (desk) {
       this.desk = { ...d, openProgress: 1 }
       node.quaternion.setFromUnitVectors(node.up, this.normal)
-      node.scale.setScalar(T.MathUtils.clamp(d.radius, 0.19, 0.46))
+      node.scale.setScalar(T.MathUtils.clamp(d.radius, 0.28, 0.48))
     } else {
       this.portal = { ...d, isGrandStarGate: d.surfaceKind === 'wall' && (this.ready || d.isGrandStarGate) }
       // Locked horizontal surfaces borrow the first gallery. They must not
@@ -73,10 +73,11 @@ export class StencilPortalRenderer implements IPortalRenderer {
   setGrandReady(ready: boolean) {
     this.ready = ready
     if (this.lastWall) this.lastWall.isGrandStarGate = ready
+    if (this.portal && this.portal.surfaceKind === 'wall') this.portal.isGrandStarGate = ready
   }
   wallInView(eye: T.Vector3, view: T.Vector3) {
     return (
-      !!this.lastWall && this.normal.fromArray(this.lastWall.center).sub(eye).normalize().dot(view) > 0.83
+      !!this.lastWall && this.normal.fromArray(this.lastWall.center).sub(eye).normalize().dot(view) > 0.78
     )
   }
   restoreWall() {
@@ -134,11 +135,11 @@ export class StencilPortalRenderer implements IPortalRenderer {
   update(dt: number, _elapsed: number) {
     const d = this.portal
     if (!d) return
-    d.openProgress = T.MathUtils.clamp(d.openProgress + dt * 1.95, 0, 1)
+    d.openProgress = T.MathUtils.clamp(d.openProgress + dt * 2.1, 0, 1)
     this.grand.value = T.MathUtils.damp(this.grand.value, d.isGrandStarGate ? 1 : 0, 4, dt)
     const size = T.MathUtils.lerp(
       d.radius,
-      Math.max(d.radius, Math.min(1.35, d.radius * 1.35 + 0.07)),
+      Math.max(d.radius, Math.min(1.68, d.radius * 1.18 + 0.14)),
       this.grand.value,
     )
     const radius = Math.max(0.001, size * (1 - (1 - d.openProgress) ** 3))

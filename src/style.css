@@ -392,18 +392,19 @@ body:has(#world:active) #intro {
   top: calc(3.7vh + 77px);
   left: var(--pad);
   pointer-events: none;
-  max-width: min(320px, 40vw);
+  max-width: min(375px, 44vw);
   font-size: 14px;
   line-height: 1.55;
 }
 .summary {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  white-space: nowrap;
   border-radius: 10px;
   background: #fdf8e9eb;
   box-shadow: 0 3px 17px #4132210a;
-  padding: 9px 14px;
+  padding: 8px 13px;
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -838,3 +839,72 @@ body[data-view='3'] #biome i {
     letter-spacing: 0.07em;
   }
 }
+#keystones {
+  border-left: 1px solid #95682140;
+  padding-left: 11px;
+  color: #2f6c71;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#guide,
+#guide-detail {
+  max-width: 285px;
+}
+#guide-detail {
+  margin: 0 0 5px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #3a5c5e;
+  text-shadow:
+    0 1px 2px #fff,
+    0 0 8px #fff7df;
+}
+#views button[data-recommended='true'] {
+  box-shadow: 0 0 0 2px #e8a943 inset;
+  background: #fff2cf;
+  color: #7c4b14;
+}
+#views button[data-unlocked='false'] {
+  opacity: 0.62;
+}
+#launch-cathedral,
+#speed-toggle {
+  color: var(--gold);
+  font-weight: 600;
+}
+#launch-cathedral:before,
+#speed-toggle:before {
+  content: '';
+  width: 1px;
+  height: 16px;
+  background: #ffffff42;
+  margin-right: 8px;
+}
+#launch-cathedral[hidden],
+#speed-toggle[hidden] {
+  display: none;
+}
+body.cathedral #views,
+body.cathedral #intro {
+  display: none;
+}
+body.cathedral .brand {
+  color: #fff6dc;
+  text-shadow: 0 1px 6px rgba(9, 23, 34, 0.72);
+}
+body.cathedral #guide,
+body.cathedral #guide-detail {
+  color: #fff6dc;
+  text-shadow: 0 1px 4px #091722;
+}
+body.cathedral #reset {
+  color: #c8dedc;
+  border-color: #c8dedc55;
+}
+@media (max-width: 900px) {
+  #guide-detail,
+  #keystones {
+    display: none;
+  }
+}
+

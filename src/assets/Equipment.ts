@@ -334,10 +334,11 @@ export function grapple(preview = false, level: ToolTier = 1) {
           vec2 dir=end.xy-start.xy;
           vec2 across=normalize(vec2(-dir.y,dir.x)+vec2(.0001));
           vec3 p=mix(start,end,t);
-          float extent=min(1.,distance(start,end));
+          float extent=min(1.6,distance(start,end));
           float arch=sin(t*3.141593)*extent;
-          p.y+=arch*(.082+.025*lane);
-          p.xy+=across*(arch*(.048*sin(phase+lane*2.)+.016*cos(t*13.+uTime))+(v.x-.5)*(.019+.027*abs(p.z)));
+          float helix=(lane>.5)?(.048*(lane==1.?1.:-1.)*sin(t*14.+uTime*7.5+lane*2.1)):(.036*sin(phase));
+          p.y+=arch*(.055+.024*lane);
+          p.xy+=across*(arch*(helix+.014*cos(t*13.+uTime))+(v.x-.5)*(.024+.032*abs(p.z))*(lane<.5?1.15:.72));
           gl_Position=projectionMatrix*vec4(p,1.);
         }
       }
@@ -348,15 +349,16 @@ export function grapple(preview = false, level: ToolTier = 1) {
       uniform float uTime;
       void main(){
         float w=abs(v.x-.5)*2.;
-        float glimmer=pow(.5+.5*cos(v.y*57.+uTime*12.),12.);
-        float core=exp(-6.3*w*w);
-        float glow=exp(-2.8*w*w);
-        float thread=exp(-100.*pow(abs(w-.48-.14*sin(v.y*22.-uTime*4.)),2.));
-        vec3 tint=mix(vec3(.25,.79,.79),vec3(.94,1.,.96),.68*core+.28*glimmer);
-        float scatter=pow(max(0.,cos(v.y*101.+uTime*22.)),24.)*exp(-abs(v.x-.5-.27*sin(11.*v.y+uTime*3.))*21.);
-        tint+=.31*scatter;
+        float glimmer=pow(.5+.5*cos(v.y*57.+uTime*12.),10.);
+        float pullPulse=pow(.5+.5*cos(v.y*34.+uTime*16.),8.)*step(0.,power);
+        float core=exp(-5.4*w*w);
+        float glow=exp(-2.3*w*w);
+        float thread=exp(-90.*pow(abs(w-.46-.14*sin(v.y*22.-uTime*4.)),2.));
+        vec3 tint=mix(vec3(.24,.84,.88),vec3(.96,1.,.94),.68*core+.32*glimmer+.34*pullPulse);
+        float scatter=pow(max(0.,cos(v.y*101.+uTime*22.)),20.)*exp(-abs(v.x-.5-.27*sin(11.*v.y+uTime*3.))*19.);
+        tint+=.34*scatter;
         float fade=power<0.?1.-smoothstep(.42,1.,v.y):power;
-        gl_FragColor=vec4(tint,fade*min(.97,.64*core+.3*glow+.42*thread+.28*glimmer+.49*scatter));
+        gl_FragColor=vec4(tint,fade*min(.98,.72*core+.35*glow+.44*thread+.32*glimmer+.46*pullPulse+.49*scatter));
       }
     `,
     }),

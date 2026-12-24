@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { critters } from '../assets/Critters'
 import { type CritterState, type GemId, type ToolTier } from '../types/contracts'
-import { insideCone, type GrapplePulse } from './GrapplePulse'
+import { CRITTER_AIM_COSINE, insideCone, type GrapplePulse } from './GrapplePulse'
 import { Ink, type ImpactBatch } from './ImpactBatch'
 
 export const BAT_COUNT = 2,
@@ -110,7 +110,7 @@ export class CritterSwarm {
       best = limit
     for (let i = 0; i < this.stock.length; i++) {
       const c = this.stock[i]!
-      if (!c.alive || c.age < 0.15 || !insideCone(ray, c.world)) continue
+      if (!c.alive || c.age < 0.15 || !insideCone(ray, c.world, CRITTER_AIM_COSINE)) continue
       const score = this.temp.subVectors(c.world, ray.origin).normalize().dot(ray.direction)
       if (score > best) {
         best = score

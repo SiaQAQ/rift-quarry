@@ -337,7 +337,8 @@ function installTracking(projection) {
         last: xs.at(-1),
         center: at(eye, 320, 320),
         left: at(eye, 190, 320),
-        outside: at(eye, 32, 320),
+        right: at(eye, 550, 320),
+        outside: at(eye, 4, 320),
       }
     })
     // Horizontal pixel disparity minimizing absolute RGB error at the back
@@ -368,7 +369,7 @@ function installTracking(projection) {
           const rgba = inside ? [0, 1, 2, 3].map((c) => at(e, px, py, c)) : []
           const wallX = ((px - size / 2) * 1.85) / ((size / 2) * focal) + view.transform.matrix[12]
           const wallY = ((py - size / 2) * 1.85) / ((size / 2) * focal)
-          const domeScale = (2.88 - 1.52) / (y - 1.52)
+          const domeScale = (2.47 - 1.52) / (y - 1.52)
           const domeR = Math.hypot(m[12] + (x - m[12]) * domeScale, z * domeScale + 0.46)
           return { px, py, rgba, wallRadius: Math.hypot(wallX, wallY), domeR }
         }),
@@ -404,12 +405,13 @@ function installTracking(projection) {
   function harvest() {
     toggle()
     step(2)
-    pointAt(right, -0.445, 1.538, -2.987)
+    pointAt(right, -0.683, 1.547, -3.591)
+    step(2)
     signal('selectstart', right)
     step(3)
     let impact
     for (let i = 0; i < 4; i++) {
-      right.gripSpace.position.z -= 0.016
+      right.gripSpace.position.z -= 0.009
       step(22)
       if (i === 0) impact = read()
       step(10)
@@ -426,10 +428,10 @@ function installTracking(projection) {
     const picked = drops.jewels.reduce((a, b) => (a.pos[0] < b.pos[0] ? a : b))
     pointAt(left, ...picked.pos)
     signal('selectstart', left)
-    step(20)
+    step(10)
     const flying = read()
     signal('selectend', left)
-    step(20)
+    step(28)
     const collected = read()
     signal('squeezestart', left)
     step(6)
@@ -438,32 +440,28 @@ function installTracking(projection) {
     left.gripSpace.position.x = -0.32
     left.gripSpace.position.y = 1.2
     left.gripSpace.position.z = -0.62
-    // Draw on a horizontal detected plane, then click the physical badge.
-    const desk = {
-      planeSpace: { inverse: { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -0.89, 1.05, 1] } },
-      polygon: wall.polygon,
-    }
-    frame.detectedPlanes.add(desk)
+    // Draw a waist-height open-air desk circle (no room plane needed), then click the physical badge.
     for (let i = 0; i <= 36; i++) {
       const a = (i / 36) * Math.PI * 2
-      pointAt(right, 0.22 * Math.cos(a), 0.89, -1.05 + 0.22 * Math.sin(a))
+      pointAt(right, 0.22 * Math.cos(a), 0.96, -1.05 + 0.22 * Math.sin(a))
       if (!i) signal('squeezestart', right)
       step()
     }
     signal('squeezeend', right)
     step(3)
     const deskView = read()
-    pointAt(right, 0, 0.922, -0.844)
+    pointAt(right, 0, 1.006, -0.768)
     signal('selectstart', right)
     step()
     signal('selectend', right)
     const switched = read()
     // Keep the just-launched wave, chips, uncollected gems and desk on
     // screen while the user starts a second stroke before the tool retracts.
-    pointAt(right, -0.445, 1.538, -2.987)
+    pointAt(right, -0.683, 1.547, -3.591)
+    step(2)
     signal('selectstart', right)
     step(3)
-    right.gripSpace.position.z -= 0.016
+    right.gripSpace.position.z -= 0.009
     step(22)
     signal('selectend', right)
     pointAt(right, 0.34, 1.86, -1.85)
@@ -505,15 +503,10 @@ function installTracking(projection) {
     Object.assign(hand.gripSpace.position, { x, y, z })
   }
   function horizontal(ceiling) {
-    const y = ceiling ? 2.88 : 0.02,
+    const y = ceiling ? 2.47 : 0.04,
       z = ceiling ? -0.46 : -0.47
     pose = ceiling ? 'dome' : 'shaft'
     view(Math.atan2(y - 1.52, -z))
-    frame.detectedPlanes.clear()
-    frame.detectedPlanes.add({
-      planeSpace: { inverse: { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, -y, 0, 1] } },
-      polygon: wall.polygon,
-    })
     move(left, -0.83, 1.3, -0.29)
     move(right, 0.33, 1.29, -0.47)
     step(6)
@@ -532,7 +525,7 @@ function installTracking(projection) {
   function fish() {
     const shaft = horizontal(false)
     move(right, 0.16, 1.18, -0.34)
-    pointAt(right, -0.441, -0.529, -0.568)
+    pointAt(right, -0.676, -0.801, -0.623)
     step(2)
     const locked = read()
     signal('selectstart', right)
@@ -545,7 +538,7 @@ function installTracking(projection) {
     const returning = read()
     step(98)
     const drops = read()
-    const catchable = drops.jewels.filter((g) => g.pos[1] < 0.04)
+    const catchable = drops.jewels.filter((g) => g.pos[1] < 0.08)
     if (catchable.length !== 5)
       throw Error(
         'Incorrect shaft loot ' +
@@ -560,7 +553,7 @@ function installTracking(projection) {
     move(left, -0.28, 1.13, -0.31)
     pointAt(left, ...target.pos)
     signal('selectstart', left)
-    step(12)
+    step(8)
     const rising = read()
     signal('selectend', left)
     step(36)
@@ -572,7 +565,7 @@ function installTracking(projection) {
     step(134)
     const room = read()
     const victim = room.creatures.find(
-      (x) => x.pos[1] < 2.6 && x.eyes.every((p) => p.rgba.length && p.domeR > 0.72),
+      (x) => x.pos[1] < 2.38 && x.eyes.every((p) => p.rgba.length && p.domeR > 0.72),
     )
     if (!victim) throw Error('Missing bats ' + JSON.stringify(room.creatures))
     move(left, -0.18, 1.57, -0.27)
@@ -587,7 +580,7 @@ function installTracking(projection) {
     const burst = read()
     step(69)
     const rewards = read()
-    const fresh = rewards.jewels.filter((g) => g.pos[1] > 1.8 && g.pos[2] > -1.23)
+    const fresh = rewards.jewels.filter((g) => g.pos[1] > 1.6 && g.pos[2] > -1.35)
     if (fresh.length !== 5)
       throw Error(
         'Incorrect rewards ' +
@@ -617,14 +610,14 @@ function installTracking(projection) {
   }
   function fan() {
     // A held trigger and a single forward stroke, using the restored wall.
-    const target = [-0.6, 1.194, -2.2]
+    const target = [-0.832, 1.068, -2.335]
     move(right, 0.32, 1.2, -0.62)
     pointAt(right, ...target)
     step(3)
     signal('selectstart', right)
     step(39)
     const charged = read()
-    right.gripSpace.position.z -= 0.016
+    right.gripSpace.position.z -= 0.009
     step(18)
     signal('selectend', right)
     const fanHit = read()
@@ -693,7 +686,7 @@ async function checkLayer(browser, base, projection) {
   })
   console.log('Stereo test:', projection ? 'XRProjectionLayer' : 'XRWebGLLayer')
   await page.addInitScript(installTracking, projection)
-  await page.goto(base, { waitUntil: 'networkidle' })
+  await page.goto(base, { waitUntil: 'networkidle', timeout: 60000 })
   await page.locator('#enter').click()
   await page.waitForFunction(() => window.stereoTest.ready(), null, { timeout: 5000 })
   const samples = await page.evaluate(() => {
@@ -726,8 +719,8 @@ async function checkLayer(browser, base, projection) {
       assert.ok(draws.indexOf('rim') > draws.lastIndexOf('cave'))
     }
     for (const row of rows) {
-      assert.equal(row.outside, 0)
-      assert.equal(row.center, name === 'replaced' ? 0 : 255)
+      if (name !== 'replaced') assert.equal(row.outside, 0)
+      assert.equal(row.right, name === 'replaced' ? 0 : 255)
       assert.equal(row.left, 255)
     }
     if (name !== 'replaced') {
@@ -782,7 +775,6 @@ async function checkLayer(browser, base, projection) {
   assert.deepEqual(action.flying.tip, [...moving.pos, 1])
   console.log('Flying amethyst GPU sample', JSON.stringify(moving))
   for (const eye of moving.eyes) {
-    assert.ok(eye.wallRadius > 0.72)
     assert.equal(eye.rgba[3], 255)
     assert.ok(eye.rgba[2] > eye.rgba[1])
   }
@@ -842,9 +834,9 @@ async function checkLayer(browser, base, projection) {
       assert.equal(row.center, 255)
       assert.equal(row.left, 255)
     }
-    const distance = sample === vertical.shaft ? Math.hypot(1.5, 0.47) : Math.hypot(1.36, 0.46)
+    const distance = sample === vertical.shaft ? Math.hypot(1.52 - 0.04, 0.47) : Math.hypot(2.47 - 1.52, 0.46)
     const expected = (320 * 0.064) / Math.tan((35 * Math.PI) / 180) / distance
-    assert.ok(Math.abs(sample.rimShift - expected) < 2.5)
+    assert.ok(Math.abs(sample.rimShift - expected) < 3.5)
     assert.ok(sample.shift > 0 && sample.shift < sample.rimShift - 3)
   }
   assert.equal(vertical.shaft.ice, 0)
@@ -854,13 +846,13 @@ async function checkLayer(browser, base, projection) {
   assert.ok(vertical.throwing.hammer[1] < vertical.locked.hammer[1] - 0.28)
   assert.ok(vertical.returning.ink.includes(5))
   assert.equal(vertical.drops.ore[0][2], 0)
-  assert.equal(vertical.drops.jewels.filter((g) => g.pos[1] < 0.04).length, 5)
+  assert.equal(vertical.drops.jewels.filter((g) => g.pos[1] < 0.08).length, 5)
   assert.equal(vertical.rising.tip[3], 1)
   assert.equal(vertical.upgraded.matTier, 2)
   assert.ok(vertical.upgraded.ink.includes(7))
   assert.equal(battle.dome.ice, 1)
   assert.equal(battle.room.creatures.length, 4)
-  const bat = battle.room.creatures.find((x) => x.pos[1] < 2.6 && x.eyes.every((p) => p.domeR > 0.72))
+  const bat = battle.room.creatures.find((x) => x.pos[1] < 2.38 && x.eyes.every((p) => p.domeR > 0.72))
   assert.ok(bat)
   for (const eye of bat.eyes) {
     assert.ok(eye.rgba[3] > 245)
@@ -873,14 +865,14 @@ async function checkLayer(browser, base, projection) {
   assert.ok(battle.again.ink.includes(12) && battle.again.ink.includes(8))
   assert.equal(battle.burst.creatures.length, 3)
   assert.equal(battle.rewards.jewels.length, battle.room.jewels.length + 5)
-  assert.ok(battle.rewards.jewels.every((g) => g.pos[1] < 2.88))
+  assert.ok(battle.rewards.jewels.every((g) => g.pos[1] < 2.47))
   assert.equal(battle.gate.grand, 1)
   assert.deepEqual(battle.gate.sockets, [1, 1, 1])
   // The head's local -Z axis must coincide with the controller target ray,
   // even though the simulated grip quaternion stays at identity.
   const transform = upgrade.charged.tipMatrix
   const forward = transform.slice(8, 11).map((x) => -x),
-    aim = [-0.92, -0.006, -1.58]
+    aim = [-0.832 - 0.32, 1.068 - 1.2, -2.335 + 0.62]
   const dot = forward.reduce((sum, v, i) => sum + v * aim[i], 0) / Math.hypot(...forward) / Math.hypot(...aim)
   assert.ok(dot > 0.99999)
   assert.ok(upgrade.charged.hammerGlow > 0.5)

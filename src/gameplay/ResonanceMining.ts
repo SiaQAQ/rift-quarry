@@ -10,12 +10,14 @@ import type { OreSite } from '../assets/Cavern'
 import { GrapplePulse } from './GrapplePulse'
 import { BoomerangThrow } from './BoomerangThrow'
 
-export const CHARGE_SECONDS = 0.48
-export const MIN_STRIKE_SPEED = 0.46
-export const THROW_SPEED = 1.55
+export const CHARGE_SECONDS = 0.42
+export const MIN_STRIKE_SPEED = 0.28
+export const FREE_SWING_SPEED = 0.62
+export const THROW_SPEED = 1.05
 export const CHIP_COUNT = 16
-export const MIN_WALL_DISTANCE = 0.3,
-  MAX_WALL_DISTANCE = 2.5
+export const MIN_WALL_DISTANCE = 0.18,
+  MAX_WALL_DISTANCE = 4.2,
+  MAX_THROW_DISTANCE = 6.5
 type MutableNode = { -readonly [K in keyof MineableNodeState]: MineableNodeState[K] }
 class Node implements MutableNode {
   readonly id: string
@@ -42,7 +44,7 @@ class Wave {
   charged = false
   wide = false
   age = 0
-  duration = 0.24
+  duration = 0.2
   hit = false
   readonly start = new T.Vector3()
   readonly end = new T.Vector3()
@@ -82,6 +84,11 @@ export class ResonanceMining {
   private armed = true
   private locked = -1
   private grace = 0
+  private prevTrigger = false
+  private holdTime = 0
+  private struckWhileHeld = false
+  private recentPeak = 0
+  private recentPeakAge = 1
   count = 0
   right = -1
   left = -1
@@ -132,13 +139,13 @@ export class ResonanceMining {
     this.count = 0
     this.grapple.reset()
   }
-  // Reject rays outside the opening even if they cross a distant node.
+  // Generous aperture margin and wide magnetic aim cone so hand swings stay locked.
   aim(ray: T.Ray, assist = false) {
     if (!this.count) return -1
     const facing = ray.direction.dot(this.normal)
     if (facing >= -0.001) return -1
     const t = this.delta.subVectors(this.center, ray.origin).dot(this.normal) / facing
-    if (t < 0 || ray.at(t, this.delta).distanceToSquared(this.center) > this.radius * this.radius * 1.04)
+    if (t < 0 || ray.at(t, this.delta).distanceToSquared(this.center) > this.radius * this.radius * 1.32)
       return -1
     let best = Infinity,
       idx = -1
@@ -149,8 +156,8 @@ export class ResonanceMining {
       const depth = this.delta.dot(ray.direction)
       if (depth < 0) continue
       const miss = this.delta.addScaledVector(ray.direction, -depth).length()
-      const width = n.height * this.radius * 0.46
-      const error = miss / (width + depth * 0.026)
+      const width = Math.max(0.2, n.height * this.radius * 0.88)
+      const error = miss / (width + depth * 0.135)
       if ((error <= 1 || assist) && error < best) {
         best = error
         idx = i
@@ -168,20 +175,29 @@ export class ResonanceMining {
     this.armed = true
     this.locked = -1
     this.grace = 0
+    this.prevTrigger = false
+    this.holdTime = 0
+    this.struckWhileHeld = false
+    this.recentPeak = 0
+    this.recentPeakAge = 1
   }
-  // Sample the hammer head, so a small wrist tilt also counts. The latch
-  // re-arms only after slowing down; tracking jumps never count as a swing.
-  sampleSwing(dt: number, ray: T.Ray, head: T.Vector3, trigger: boolean) {
-    if (!trigger || this.flight.active || dt <= 0 || dt > 0.1) {
+  // Supports three natural VR hammering styles seamlessly:
+  // 1) Hold right trigger + light chop/forward/sideways swing (or fast flick to throw)
+  // 2) Tap right trigger for an instant crisp strike, or hold & release to throw / unleash T2 charge
+  // 3) Free-hand natural hammer chop without holding any button
+  sampleSwing(dt: number, ray: T.Ray, head: T.Vector3, trigger: boolean, freeSwing = false) {
+    if (this.flight.active || dt <= 0 || dt > 0.1 || (!trigger && !freeSwing && !this.prevTrigger)) {
       this.resetSwing()
       return false
     }
     const aimed = this.aim(ray)
     this.grace -= dt
+    this.recentPeakAge += dt
+    if (this.recentPeakAge > 0.16) this.recentPeak = 0
     if (aimed >= 0) {
       this.locked = aimed
-      this.grace = 0.115
-      if (this.tier === 2 && this.armed) this.charge = Math.min(1, this.charge + dt / CHARGE_SECONDS)
+      this.grace = 0.34
+      if (trigger && this.tier === 2 && this.armed) this.charge = Math.min(1, this.charge + dt / CHARGE_SECONDS)
     } else if (this.grace <= 0) {
       this.charge = 0
       this.locked = -1
@@ -190,39 +206,81 @@ export class ResonanceMining {
     const forward = this.delta.dot(ray.direction),
       down = -this.delta.y
     this.last.copy(head)
-    if (!this.sampling || movement > 0.18) {
+    const released = this.prevTrigger && !trigger
+    const justPressed = !this.prevTrigger && trigger
+    this.prevTrigger = trigger
+    if (justPressed) {
+      this.holdTime = 0
+      this.struckWhileHeld = false
+    } else if (trigger) {
+      this.holdTime += dt
+    }
+
+    // Resolve trigger release: unleash T2 charge, release-to-throw, or crisp tap-strike.
+    if (released) {
+      const targetIdx = this.grace > 0 ? this.locked : aimed >= 0 ? aimed : this.aim(ray, true)
+      const charged = this.tier === 2 && this.charge >= 1
+      const quickThrow = !this.struckWhileHeld && this.recentPeak >= 0.78
+      const quickTap = !this.struckWhileHeld && this.holdTime < 0.28 && aimed >= 0
+      this.charge = 0
+      if (targetIdx >= 0 && (charged || quickThrow || quickTap)) {
+        const ok = this.strike(ray, head, targetIdx, quickThrow && !charged, charged)
+        if (ok) {
+          this.armed = false
+          this.recentPeak = 0
+          return true
+        }
+      }
+      return false
+    }
+
+    if (!this.sampling || movement > 0.14) {
       this.sampling = true
       return false
     }
     const speed = movement / dt
-    if (speed < 0.24) this.armed = true
-    if (!this.armed || speed < MIN_STRIKE_SPEED || speed > 5.5) return false
-    // A downward flick may be perpendicular to the wall ray. Require
-    // throw speed in that case, so lowering a resting hand is harmless.
-    const flick = speed >= THROW_SPEED && down > 0.58 * movement
-    if (forward < movement * 0.27 && !flick && (!this.shaft || down < movement * 0.52)) return false
-    const index = this.grace > 0 ? this.locked : aimed
+    if (speed < 0.32 || (this.cooldown <= 0 && forward < -movement * 0.22 && down < 0)) this.armed = true
+    if (speed > 8.5 || (!trigger && speed > 4.5)) return false
+    const deliberate =
+      forward >= movement * 0.14 ||
+      down >= movement * 0.28 ||
+      (trigger && speed >= MIN_STRIKE_SPEED * 1.25 && forward > -movement * 0.35)
+    if (trigger && deliberate && speed > this.recentPeak) {
+      this.recentPeak = speed
+      this.recentPeakAge = 0
+    }
+    const threshold = trigger ? MIN_STRIKE_SPEED : FREE_SWING_SPEED
+    if (!this.armed || speed < threshold || !deliberate) return false
+
+    const index = this.grace > 0 ? this.locked : aimed >= 0 ? aimed : trigger ? this.aim(ray, true) : -1
     const target = this.nodes[index]
-    const distant = !!target && head.distanceToSquared(target.world) > 4
-    const thrown = flick || (speed >= THROW_SPEED && (this.shaft || distant))
+    if (!target || target.fractured) return false
+    const distSq = head.distanceToSquared(target.world)
+    const flickDown = speed >= THROW_SPEED && down > 0.38 * movement
+    const flickForward =
+      speed >= THROW_SPEED &&
+      forward > 0.42 * movement &&
+      (this.shaft || distSq > 2.8 || speed >= THROW_SPEED * 1.25)
+    const thrown = trigger && (flickDown || flickForward)
     const ok = this.strike(ray, head, index, thrown)
     if (ok) {
       this.armed = false
       this.charge = 0
+      if (trigger) this.struckWhileHeld = true
     }
     return ok
   }
   strike(ray: T.Ray, head: T.Vector3, index = this.aim(ray), thrown = false, charged = this.charge >= 1) {
     if (this.cooldown > 0 || this.flight.active || !this.count) return false
     const distance = this.delta.subVectors(ray.origin, this.center).dot(this.normal)
-    if (distance < 0 || distance > (thrown ? 4.5 : MAX_WALL_DISTANCE) + 1e-8) return false
+    if (distance < -0.1 || distance > (thrown ? MAX_THROW_DISTANCE : MAX_WALL_DISTANCE) + 1e-8) return false
     let direct = false
-    if (distance < 0.52) {
+    if (distance < 0.68) {
       let nearest = Infinity
       for (let i = 0; i < this.count; i++) {
         const n = this.nodes[i]!,
           d = head.distanceTo(n.world)
-        if (!n.fractured && d < 0.081 + n.height * this.radius * 0.48 && d < nearest) {
+        if (!n.fractured && d < 0.2 + n.height * this.radius * 0.65 && d < nearest) {
           nearest = d
           index = i
           direct = true
@@ -251,9 +309,9 @@ export class ResonanceMining {
         ? this.flight.launch(head, n.world)
         : direct
           ? 0
-          : T.MathUtils.clamp(0.115 + 0.044 * head.distanceTo(n.world), 0.18, 0.27)
+          : T.MathUtils.clamp(0.09 + 0.036 * head.distanceTo(n.world), 0.13, 0.22)
       w.hit = false
-      this.cooldown = 0.325
+      this.cooldown = 0.22
       if (!w.duration) this.impact(w)
       return true
     }

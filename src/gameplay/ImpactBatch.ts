@@ -4,7 +4,7 @@ import type { Vec3Tuple } from '../types/contracts'
 
 // Each item is either a world-centred billboard or a thin band between two
 // world points. The vertex shader projects each point separately for each eye.
-export const INK_CAPACITY = 40
+export const INK_CAPACITY = 56
 export const Ink = {
   aim: 0,
   loot: 1,

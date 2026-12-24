@@ -71,7 +71,7 @@ describe('Safe resonance and merged node state', () => {
     expect(state[0]!.x).toBeGreaterThan(0)
     expect(mine.chips.filter((c) => c.life > 0)).toHaveLength(6)
   })
-  it.each([0.299, 2.501, -1])('rejects out-of-band remote swings from %s m', (distance) => {
+  it.each([0.17, 4.21, -1])('rejects out-of-band remote swings from %s m', (distance) => {
     const { mine, ray, head } = fixture('honey_citrine', distance)
     expect(mine.strike(ray, head)).toBe(false)
   })
@@ -232,10 +232,10 @@ it('keeps the active cut in the palm and rotates it with the XR wrist until rele
 })
 describe('Grapple assist', () => {
   const ray = new T.Ray(v(0, 1, 1.7), forward)
-  it('includes 12 degrees, excludes the opposite hemisphere and 12.01 degrees', () => {
-    for (const angle of [0, 11.99, 12, 12.01, 90, 170, 180]) {
+  it('includes 24 degrees, excludes the opposite hemisphere and 24.01 degrees', () => {
+    for (const angle of [0, 12, 23.99, 24, 24.01, 90, 170, 180]) {
       const a = (angle * Math.PI) / 180
-      expect(insideCone(ray, v(Math.sin(a), 1, 1.7 - Math.cos(a)))).toBe(angle <= 12)
+      expect(insideCone(ray, v(Math.sin(a), 1, 1.7 - Math.cos(a)))).toBe(angle <= 24)
     }
   })
   it.each([1, 2] as const)('enforces simultaneous tier %s lock limit and collects exactly once', (tier) => {

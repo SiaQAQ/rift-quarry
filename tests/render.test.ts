@@ -13,7 +13,7 @@ import { Gems } from '../src/assets/Gems'
 it('keeps explicit allocations out of the application frame loop and tracked updates', () => {
   const paths: Record<string, string[]> = {
     main: ['setAnimationLoop'],
-    'core/WebXRSessionManager': ['update', 'aim', 'project'],
+    'core/WebXRSessionManager': ['update', 'aim', 'project', 'updateSpatialGuide'],
     'core/WorldHintAnchor': ['update'],
     'audio/PentatonicCrystalSynth': [
       'buzz',
@@ -24,12 +24,14 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'playGemCollect',
       'pulseSwing',
       'playPulse',
+      'playGrappleCast',
+      'playFinaleChord',
       'playPortalOpen',
       'pulseDrawStroke',
     ],
     'assets/Equipment': ['cradle'],
     'core/PerfBudgetHUD': ['record'],
-    'spatial/Stroke': ['add', 'update', 'cancel'],
+    'spatial/Stroke': ['add', 'update', 'cancel', 'setGuideTint'],
     'spatial/FreehandCircleRecognizer': ['appendPoint', 'reset', 'classify'],
     'spatial/StencilPortalRenderer': [
       'update',
@@ -44,6 +46,8 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
     'gameplay/QuarryPlay': [
       'update',
       'connect',
+      'updateBeaconCue',
+      'hitsStarGate',
       'launch',
       'returnWall',
       'loadCavern',
@@ -52,6 +56,18 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'creatureHit',
       'onCollect',
       'message',
+    ],
+    'gameplay/MinecartTrackController': ['update', 'sampleAt', 'getMaxAbsRollRadians'],
+    'gameplay/MinecartAdventure': [
+      'update',
+      'updateBats',
+      'updateRibbon',
+      'tryStrikeCrystal',
+      'tryPulseShot',
+      'spawnShot',
+      'shatterCrystal',
+      'hitMoonstone',
+      'syncTrackCrystals',
     ],
     'gameplay/CritterSwarm': ['update', 'motion', 'deploy', 'draw', 'fire', 'impact', 'clear', 'aim'],
     'gameplay/ResonanceMining': [

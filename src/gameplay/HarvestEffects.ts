@@ -69,6 +69,11 @@ export class HarvestEffects {
   readonly tip = new T.Vector3()
   readonly muzzle = new T.Vector3()
   readonly pointer = new T.Vector3()
+  readonly beamEnd = new T.Vector3()
+  readonly guideBeacon = new T.Vector3()
+  beamStrength = 0
+  beamPulling = false
+  showBeacon = false
   showPointer = false
   aimEnabled = false
   charge = 0
@@ -154,7 +159,8 @@ export class HarvestEffects {
     for (let i = 0; i < this.burst.length; i++) this.burst[i]!.age = 1
     for (let i = 0; i < this.inspection.length; i++) this.inspection[i]!.visible = false
     this.shown = -1
-    this.viewSize = this.retreat = this.swing = this.samples = 0
+    this.viewSize = this.retreat = this.swing = this.samples = this.beamStrength = 0
+    this.beamPulling = this.showBeacon = false
     this.pool.visible = this.wave.visible = this.sparkle.visible = false
   }
   update(dt: number, time: number, mine: ResonanceMining, swarm?: CritterSwarm) {
@@ -167,7 +173,7 @@ export class HarvestEffects {
         g.size *
         T.MathUtils.smoothstep(g.age, 0, 0.19) *
         (1 + 0.18 * g.highlight) *
-        (1 - 0.68 * T.MathUtils.smoothstep(g.pull, 0.25, 0.52))
+        (1 - 0.68 * T.MathUtils.smoothstep(g.pull, 0.2, 0.38))
       this.instance(g.position, g.phase + time * 1.36, h, g.gemId, g.highlight, 1, false)
       for (let k = 0; k < 3; k++) {
         const a = g.phase + 2.094 * k + time * 1.6
@@ -221,13 +227,31 @@ export class HarvestEffects {
     fx.begin()
     const n = mine.nodes[mine.right]
     if (this.aimEnabled && n && !n.fractured) {
-      fx.add(Ink.guide, this.tip, 0.0028, 0.78, 0, 0.0027, 1, n.world)
-      fx.add(Ink.aim, n.world, 0.59 * n.height * mine.scale, 0.92, time, 0.016)
-    } else if (this.showPointer) fx.add(Ink.aim, this.pointer, 0.039, 0.71, time, 0.004)
+      fx.add(Ink.guide, this.tip, 0.0032, 0.82, 0, 0.0029, 1, n.world)
+      fx.add(Ink.aim, n.world, 0.65 * n.height * mine.scale, 0.94, time, 0.018)
+    } else if (this.showPointer) fx.add(Ink.aim, this.pointer, 0.044, 0.74, time, 0.004)
+    if (this.showBeacon) {
+      const pulse = 0.62 + 0.34 * Math.sin(time * 3.8)
+      fx.add(Ink.aim, this.guideBeacon, 0.14 + 0.04 * Math.sin(time * 3.8), pulse, time * 1.4, 0.022)
+    }
     if (this.aimEnabled && this.charge > 0.04)
       fx.add(Ink.aim, this.tip, 0.127 - 0.08 * this.charge, 0.76 * this.charge, time * 4)
     const target = mine.grapple.target
-    if (target && swarm?.focus == null) fx.add(Ink.loot, target.position, 0.082, 0.97, time, 0.019)
+    if (target && swarm?.focus == null) fx.add(Ink.loot, target.position, 0.095, 0.97, time, 0.021)
+    // Active left-hand magnetic grapple beam: tip anchor star + inward-flowing suction rings!
+    if (this.beamStrength > 0.03) {
+      const s = this.beamStrength
+      fx.add(Ink.bolt, this.beamEnd, (this.beamPulling ? 0.072 : 0.056) * s, 0.94 * s, time * 2, 0.014)
+      fx.add(Ink.absorb, this.beamEnd, (this.beamPulling ? 0.14 : 0.1) * s, 0.82 * s, time * 3, 0.01)
+      fx.add(Ink.absorb, this.muzzle, 0.052 * s, 0.72 * s, time * 4)
+      for (let k = 0; k < 3; k++) {
+        // Rings stream FROM the extended grapple tip BACK into the hand muzzle.
+        const u = 1 - ((time * (this.beamPulling ? 2.5 : 1.8) + k / 3) % 1)
+        this.effectPoint.lerpVectors(this.muzzle, this.beamEnd, u)
+        const ringAlpha = s * Math.sin(Math.PI * u) * (this.beamPulling ? 0.88 : 0.64)
+        fx.add(Ink.absorb, this.effectPoint, 0.028 + 0.068 * u, ringAlpha, time * 2 + k, 0.006)
+      }
+    }
     this.retreat = Math.max(0, this.retreat - dt * 3.6)
     if (this.retreat > 0)
       fx.add(Ink.absorb, this.muzzle, 0.025 + 0.089 * this.retreat, Math.min(1, this.retreat * 2), time)

@@ -4,6 +4,7 @@ import { CHARGE_SECONDS } from '../gameplay/ResonanceMining'
 import { classify } from '../spatial/FreehandCircleRecognizer'
 import { Stroke } from '../spatial/Stroke'
 import type { QuarryPlay } from '../gameplay/QuarryPlay'
+import type { MinecartAdventure } from '../gameplay/MinecartAdventure'
 import { room, writingTable } from './Room'
 
 export class DesktopSimulator {
@@ -36,8 +37,11 @@ export class DesktopSimulator {
   private pull = false
   private turn = 0
   private view = 0
-  private dStart = -1
+  private dHold = -1
   private rightward = false
+  private seatOffset = new T.Vector3()
+  private lookQuat = new T.Quaternion()
+  private lookEuler = new T.Euler(0, 0, 0, 'YXZ')
   enabled = true
   constructor(
     scene: T.Scene,
@@ -46,12 +50,14 @@ export class DesktopSimulator {
     canvas: HTMLCanvasElement,
     private game: QuarryPlay,
     private refresh: () => void,
+    private minecart?: MinecartAdventure,
   ) {
     scene.add(this.environment, camera)
     this.environment.add(this.desk)
     camera.position.copy(this.eye)
     camera.add(this.left.root, this.right.root)
     const choose = (mode: number) => {
+      if (this.minecart?.active) return
       this.cancel()
       this.mode = mode
       this.angle = mode === 2 ? -0.552 : mode === 3 ? -1.323 : mode === 4 ? 1.288 : 0
@@ -74,6 +80,7 @@ export class DesktopSimulator {
     const aim = (e: PointerEvent) => {
       this.mouse.set((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2)
       this.ray.setFromCamera(this.mouse, camera)
+      if (this.minecart?.active) return true
       if (
         !this.ray.ray.intersectPlane(
           this.mode === 4
@@ -104,6 +111,10 @@ export class DesktopSimulator {
         return
       }
       if (e.button !== 0 || game.inspecting) return
+      if (this.minecart?.active) {
+        this.minecart.manualStrike(this.ray.ray)
+        return
+      }
       this.pointer = e.pointerId
       canvas.setPointerCapture(e.pointerId)
       this.down.set(e.clientX, e.clientY)
@@ -129,7 +140,7 @@ export class DesktopSimulator {
         return
       }
       if (!aim(e)) return
-      if (e.pointerId === this.pointer) {
+      if (!this.minecart?.active && e.pointerId === this.pointer) {
         this.travel = Math.max(this.travel, Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y))
         if (!this.badge) stroke.add(this.point)
       }
@@ -146,7 +157,11 @@ export class DesktopSimulator {
         if (tap && game.portals.beacon.hitsBadge(this.ray.ray)) stroke.toggle()
       } else if (tap && !this.tabletop) {
         stroke.cancel()
-        game.manual(this.ray.ray, false)
+        if (game.hitsStarGate(this.ray.ray) && this.minecart?.start()) {
+          /* launched cathedral ride */
+        } else {
+          game.manual(this.ray.ray, false)
+        }
       } else if (valid) {
         stroke.add(this.point)
         stroke.finish(camera.position)
@@ -161,7 +176,17 @@ export class DesktopSimulator {
       if (!this.enabled || e.altKey || e.ctrlKey || e.metaKey) return
       if (e.code === 'Space') e.preventDefault()
       if (e.repeat) return
+      if (this.minecart?.active) {
+        if (e.code === 'KeyF' || e.code === 'Space' || e.code === 'KeyT') {
+          this.ray.setFromCamera(this.mouse, camera)
+          this.minecart.manualStrike(this.ray.ray)
+        }
+        if (e.code === 'KeyC') this.minecart.toggleSpeed()
+        this.keys.add(e.code)
+        return
+      }
       if (/^Digit[1-4]$/.test(e.code)) choose(Number(e.code.slice(-1)))
+      if (e.code === 'Enter' && game.starGateReady && this.minecart?.start()) return
       if (e.code === 'KeyT' && !stroke.active && !game.inspecting) game.manual(this.ray.ray, true, true)
       if (e.code === 'KeyF' || e.code === 'Space') {
         if (!stroke.active && !game.inspecting && !this.charging) {
@@ -171,9 +196,9 @@ export class DesktopSimulator {
           } else game.manual(this.ray.ray, true)
         }
       }
-      if (e.code === 'KeyV' && !game.canInspect) game.message('先用光索收集一颗宝石')
+      if (e.code === 'KeyV' && !game.canInspect) game.message('先用左手光索收集一颗宝石再赏玩')
       if (e.code === 'KeyD') {
-        this.dStart = performance.now()
+        this.dHold = 0
         this.rightward = this.keys.has('KeyW') || this.keys.has('KeyS')
       }
       if (e.code === 'KeyB') stroke.toggle()
@@ -183,12 +208,12 @@ export class DesktopSimulator {
       this.keys.add(e.code)
     })
     window.addEventListener('keyup', (e) => {
-      if (e.code === 'KeyD' && this.enabled && this.dStart >= 0) {
-        if (!this.rightward && performance.now() - this.dStart < 165) {
+      if (e.code === 'KeyD' && this.enabled && this.dHold >= 0) {
+        if (!this.rightward && this.dHold < 0.165) {
           game.toggleDesk(this.camera.position, this.mode === 2)
           this.refresh()
         }
-        this.dStart = -1
+        this.dHold = -1
       }
       if (e.code === this.charging) {
         if (this.enabled && !this.stroke.active && !game.inspecting)
@@ -204,7 +229,7 @@ export class DesktopSimulator {
     this.keys.clear()
     this.charging = null
     this.charge = 0
-    this.dStart = this.pointer = -1
+    this.dHold = this.pointer = -1
     this.pull = this.tabletop = this.badge = false
     this.stroke.cancel()
   }
@@ -212,8 +237,60 @@ export class DesktopSimulator {
     this.enabled = this.environment.visible = this.left.root.visible = this.right.root.visible = visible
     this.cancel()
   }
+  setCathedralMode(inCathedral: boolean) {
+    if (!this.enabled) return
+    this.environment.visible = !inCathedral
+    if (inCathedral) {
+      this.desk.visible = false
+      this.stroke.cancel()
+      this.stroke.guide.visible = false
+    } else {
+      this.camera.rotation.set(0, 0, 0)
+      this.camera.position.copy(this.eye)
+      if (!this.game.beaconVisible && this.game.engine.getState().minecartCompleted) {
+        this.game.toggleDesk(this.eye, false)
+      }
+    }
+  }
   update(dt: number, t: number) {
     const c = this.camera
+    const narrow = T.MathUtils.clamp(0.89 * c.aspect, 0.44, 1)
+    const offset = Math.min(0.346, (0.195 + 0.034 * (1 - narrow)) * c.aspect)
+    if (this.minecart?.active) {
+      this.stroke.guide.visible = false
+      if (this.minecart.inCathedral) {
+        // Ride inside the handcrafted wooden minecart cockpit with zero roll!
+        this.seatOffset.set(0, 1.24, -0.05).applyQuaternion(this.minecart.cartQuaternion)
+        c.position.copy(this.minecart.cartPosition).add(this.seatOffset)
+        this.lookEuler.set(-0.08 + this.mouse.y * 0.34, -this.mouse.x * 0.46, 0, 'YXZ')
+        this.lookQuat.setFromEuler(this.lookEuler)
+        c.quaternion.copy(this.minecart.cartQuaternion).multiply(this.lookQuat)
+      }
+      this.left.root.scale.setScalar(narrow)
+      this.right.root.scale.setScalar(narrow)
+      this.left.root.position.set(-offset, -0.243 + Math.sin(t * 2.1) * 0.005, -0.64)
+      this.left.root.rotation.set(-0.62, 0.19, -0.49)
+      this.right.root.position.set(offset, -0.237 + Math.sin(t * 2.2 + 0.9) * 0.005, -0.64)
+      this.right.root.rotation.set(-0.115, 0.251 - this.mouse.x * 0.17, 0.24)
+      const sw = Math.sin(Math.PI * this.minecart.swingProgress)
+      this.right.root.rotation.z += 0.61 * sw
+      this.right.root.position.y += 0.078 * sw
+      this.right.root.rotation.x -= 0.31 * sw
+      c.updateWorldMatrix(true, false)
+      this.ray.setFromCamera(this.mouse, c)
+      this.minecart.update(
+        dt,
+        t,
+        this.left,
+        this.right,
+        this.ray.ray,
+        this.ray.ray,
+        this.pull || this.keys.has('KeyE'),
+        false,
+        false,
+      )
+      return
+    }
     const d = this.game.portals.getDeskBeacon()
     this.desk.visible = d?.id === 'sim-desk' || this.mode === 2 || (!!d && d.id === this.benchId)
     if (d) this.desk.position.fromArray(d.center)
@@ -222,7 +299,11 @@ export class DesktopSimulator {
     const cave = this.game.portals.getActiveCavePortal()
     if (this.mode === 2 && cave && cave.surfaceKind === 'wall' && Math.abs(cave.center[1] - 0.835) < 0.025)
       this.desk.visible = false
-    if (!this.stroke.active) c.rotation.x = T.MathUtils.damp(c.rotation.x, this.angle, 11, dt)
+    if (!this.stroke.active) {
+      c.rotation.y = 0
+      c.rotation.z = 0
+      c.rotation.x = T.MathUtils.damp(c.rotation.x, this.angle, 11, dt)
+    }
     const consoleInUse = this.tabletop || (this.mode === 1 && !!d && !this.desk.visible)
     this.environment.reserveConsole(consoleInUse)
     this.rest = T.MathUtils.damp(this.rest, consoleInUse ? 1 : 0, 12, dt)
@@ -230,7 +311,10 @@ export class DesktopSimulator {
       speed = dt * 0.94
     if (this.charging) this.charge = Math.min(1, this.charge + dt / CHARGE_SECONDS)
     const inspecting = k.has('KeyV') && this.game.canInspect
-    if (this.dStart >= 0 && performance.now() - this.dStart >= 165) this.rightward = true
+    if (this.dHold >= 0) {
+      this.dHold += dt
+      if (this.dHold >= 0.165) this.rightward = true
+    }
     if (!this.stroke.active && !this.badge && !inspecting) {
       this.eye.x = T.MathUtils.clamp(
         this.eye.x + speed * (+(k.has('KeyD') && this.rightward) - +k.has('KeyA')),
@@ -252,8 +336,6 @@ export class DesktopSimulator {
       )
       c.position.z = T.MathUtils.damp(c.position.z, this.eye.z, 8, dt)
     }
-    const narrow = T.MathUtils.clamp(0.89 * c.aspect, 0.44, 1)
-    const offset = Math.min(0.346, (0.195 + 0.034 * (1 - narrow)) * c.aspect)
     const guide = this.stroke.guide
     const fitted = cave ? classify(cave.normal[1], cave.center[1], 1.45) : null
     guide.visible =
@@ -264,7 +346,10 @@ export class DesktopSimulator {
           : this.mode === 3
             ? fitted !== 'floor'
             : fitted !== 'ceiling'
-    const size = this.mode === 1 ? 0.78 : this.mode === 2 ? 0.292 : 0.564
+    this.stroke.setGuideTint(
+      this.mode === 2 ? 0x7ef0d6 : this.mode === 3 ? 0x76f2b4 : this.mode === 4 ? 0x90caff : 0xffcc6e,
+    )
+    const size = this.mode === 1 ? 0.84 : this.mode === 2 ? 0.32 : 0.62
     guide.scale.setScalar(Math.min(size, c.aspect * size * 1.1))
     guide.position.set(
       0,
@@ -324,6 +409,7 @@ export class DesktopSimulator {
       this.turn,
       c,
       this.charge,
+      false,
     )
     this.turn = 0
   }

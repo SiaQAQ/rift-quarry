@@ -81,6 +81,9 @@ const reject = (reason: 'too_small' | 'not_closed'): CircleGestureResult => ({
   snappedToPlane: false,
 })
 
+export const MIN_CIRCLE_RADIUS = 0.08
+export const MAX_CIRCLE_RADIUS = 1.55
+
 export class FreehandCircleRecognizer implements ICircleGestureRecognizer {
   private points = Array.from({ length: 1024 }, () => new Vector3())
   private count = 0
@@ -109,64 +112,114 @@ export class FreehandCircleRecognizer implements ICircleGestureRecognizer {
       points = this.points
     this.reset()
     if (n < 5) return reject('not_closed')
-    const center = new Vector3(),
+    const mean = new Vector3(),
       d = new Vector3()
-    for (let i = 0; i < n; i++) center.add(points[i]!)
-    center.divideScalar(n)
-    const { normal, u, v } = axes(points, n, center)
-    // Fit x²+y² = 2ax+2by+c in the centered plane. Unlike a centroid this
-    // stays centered if the player slows down or leaves a gap at the seam.
+    for (let i = 0; i < n; i++) mean.add(points[i]!)
+    mean.divideScalar(n)
+    const { normal, u, v } = axes(points, n, mean)
+    // Project onto the best-fit plane and gather both bounding-box extents
+    // (robust for rough/open loops and spirals) and algebraic circle moments.
+    let minX = Infinity,
+      maxX = -Infinity,
+      minY = Infinity,
+      maxY = -Infinity
     let xx = 0,
       yy = 0,
       xy = 0,
       xr = 0,
       yr = 0
     for (let i = 0; i < n; i++) {
-      d.subVectors(points[i]!, center)
+      d.subVectors(points[i]!, mean)
       const x = d.dot(u),
         y = d.dot(v),
         r = x * x + y * y
+      if (x < minX) minX = x
+      if (x > maxX) maxX = x
+      if (y < minY) minY = y
+      if (y > maxY) maxY = y
       xx += x * x
       yy += y * y
       xy += x * y
       xr += x * r
       yr += y * r
     }
-    const det = xx * yy - xy * xy
-    if (det < 1e-15 || det < 0.002 * (xx + yy) ** 2) return reject('not_closed')
-    const a = (xr * yy - yr * xy) / (2 * det),
-      b = (yr * xx - xr * xy) / (2 * det)
-    center.addScaledVector(u, a).addScaledVector(v, b)
-    const radius = Math.sqrt((xx + yy) / n + a * a + b * b)
-    if (radius + 1e-8 < 0.14) return reject('too_small')
-    if (points[0]!.distanceTo(points[n - 1]!) > radius * 0.9 + 1e-8) return reject('not_closed')
-    // A short arc or an out-and-back trace can fit a large circle with a
-    // very small end gap. Close that gap and check for a turn around the center.
-    let turns = 0
-    d.subVectors(points[n - 1]!, center)
-    let px = d.dot(u),
-      py = d.dot(v)
+    const spanX = maxX - minX,
+      spanY = maxY - minY
+    const major = Math.max(spanX, spanY),
+      minor = Math.min(spanX, spanY)
+    // Reject straight lines or near-1D scribbles, while allowing stretched ovals/potatoes.
+    if (major < 1e-4 || minor < major * 0.22) return reject('not_closed')
+
+    const boxCx = 0.5 * (minX + maxX),
+      boxCy = 0.5 * (minY + maxY)
+    let boxRadius = 0
     for (let i = 0; i < n; i++) {
-      d.subVectors(points[i]!, center)
-      const x = d.dot(u),
-        y = d.dot(v)
-      const cross = px * y - x * py
-      if (py <= 0 && y > 0 && cross > 0) turns++
-      if (py > 0 && y <= 0 && cross < 0) turns--
-      px = x
-      py = y
+      d.subVectors(points[i]!, mean)
+      boxRadius += Math.hypot(d.dot(u) - boxCx, d.dot(v) - boxCy)
     }
-    if (!turns) return reject('not_closed')
+    boxRadius /= n
+
+    // Prefer algebraic circle fit when well-conditioned and consistent with the
+    // bounding box; fall back to the robust bounding-box center on rough arcs/spirals.
+    let cx = boxCx,
+      cy = boxCy,
+      radius = boxRadius
+    const det = xx * yy - xy * xy
+    if (det >= 1e-15 && det >= 0.002 * (xx + yy) ** 2) {
+      const a = (xr * yy - yr * xy) / (2 * det),
+        b = (yr * xx - xr * xy) / (2 * det)
+      const fitR = Math.sqrt((xx + yy) / n + a * a + b * b)
+      if (
+        Number.isFinite(fitR) &&
+        Math.hypot(a - boxCx, b - boxCy) <= boxRadius * 0.48 &&
+        fitR >= boxRadius * 0.65 &&
+        fitR <= boxRadius * 1.45
+      ) {
+        cx = a
+        cy = b
+        radius = fitR
+      }
+    }
+
+    if (radius + 1e-8 < MIN_CIRCLE_RADIUS) return reject('too_small')
+
+    // Measure continuous angular wrap around the center. Accepts rough ~195°+ loops,
+    // ovals and overshoot spirals, while rejecting short arcs and out-and-back traces.
+    let swept = 0
+    let prevAngle = 0
+    let maxSpan = 0,
+      minSpan = 0
+    for (let i = 0; i < n; i++) {
+      d.subVectors(points[i]!, mean)
+      const angle = Math.atan2(d.dot(v) - cy, d.dot(u) - cx)
+      if (i > 0) {
+        let step = angle - prevAngle
+        if (step > Math.PI) step -= Math.PI * 2
+        else if (step < -Math.PI) step += Math.PI * 2
+        swept += step
+        if (swept > maxSpan) maxSpan = swept
+        if (swept < minSpan) minSpan = swept
+      }
+      prevAngle = angle
+    }
+    const netSweep = Math.abs(swept)
+    const spanSweep = maxSpan - minSpan
+    // Reject out-and-back retraces (high span but net sweep collapses near 0)
+    // and short arcs (less than ~195° around the center).
+    if (netSweep < 3.4 || netSweep < spanSweep * 0.55) return reject('not_closed')
+    // For partial loops (< 290°), accept generous gaps up to ~96% of diameter so rough ~220°+ loops open cleanly.
+    const endGap = points[0]!.distanceTo(points[n - 1]!)
+    if (netSweep < 5.05 && endGap > radius * 1.92 + 1e-8) return reject('not_closed')
+
+    const center = mean.addScaledVector(u, cx).addScaledVector(v, cy)
     const head = Number.isFinite(headHeightY) ? headHeightY : 1.6
     const viewer = valid(viewerPos) ? d.fromArray(viewerPos) : d.set(0, head, 0)
     if (normal.dot(viewer.sub(center)) < 0) normal.negate()
-    // Even a high sloped face can lean toward the viewer. Reversing its
-    // front face for classification alone would make the stencil disappear.
     return {
       accepted: true,
       center: center.toArray(),
       normal: normal.toArray(),
-      radius: Math.min(radius, 1.35),
+      radius: Math.min(radius, MAX_CIRCLE_RADIUS),
       surfaceKind: classify(normal.y, center.y, head),
       snappedToPlane: false,
     }

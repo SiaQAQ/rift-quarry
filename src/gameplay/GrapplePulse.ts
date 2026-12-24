@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { GEM_IDS, type GemId, type ToolTier } from '../types/contracts'
 
-export const AIM_COSINE = Math.cos((12 * Math.PI) / 180)
+export const AIM_COSINE = Math.cos((24 * Math.PI) / 180)
+export const CRITTER_AIM_COSINE = Math.cos((16 * Math.PI) / 180)
 export const FLOOR_LIMIT = 0.16
 export const LOOT_CAPACITY = 64
 export class LooseGem {
@@ -25,12 +26,12 @@ export type CollectionListener = (id: GemId, chain: number, at: T.Vector3) => vo
 
 // Aim helpers use the direction of a normalized world-space controller ray.
 // No raycaster intersections, mesh allocations or per-target sorting.
-export function insideCone(ray: T.Ray, point: T.Vector3) {
+export function insideCone(ray: T.Ray, point: T.Vector3, cosine = AIM_COSINE) {
   const x = point.x - ray.origin.x,
     y = point.y - ray.origin.y,
     z = point.z - ray.origin.z
   const forward = x * ray.direction.x + y * ray.direction.y + z * ray.direction.z
-  return forward > 0 && forward * forward + 1e-12 >= (x * x + y * y + z * z) * AIM_COSINE * AIM_COSINE
+  return forward > 0 && forward * forward + 1e-12 >= (x * x + y * y + z * z) * cosine * cosine
 }
 export class GrapplePulse {
   readonly loot = Array.from({ length: LOOT_CAPACITY }, () => new LooseGem())
@@ -38,6 +39,7 @@ export class GrapplePulse {
   private side = new T.Vector3()
   private up = new T.Vector3()
   private offset = new T.Vector3()
+  private beamPoint = new T.Vector3()
   private chain = 0
   private idle = 0
   private sequence = 0
@@ -104,15 +106,15 @@ export class GrapplePulse {
       const g = this.loot[i]!
       if (g.active) continue
       const angle = phase + (added * 2 * Math.PI) / count
-      const spread = T.MathUtils.clamp(radius * 0.32, 0.16, 0.34)
+      const spread = T.MathUtils.clamp(radius * 0.32, 0.16, 0.36)
       g.active = true
       g.inShaft = shaft
       g.gemId = id
       g.age = g.pull = g.highlight = 0
       g.lane = -1
       g.phase = angle
-      g.size = 0.088 + 0.018 * Math.sin(i * 17 + 0.18)
-      g.flight = room ? 0.39 + 0.025 * added : 0.59 + 0.05 * added
+      g.size = 0.092 + 0.018 * Math.sin(i * 17 + 0.18)
+      g.flight = room ? 0.36 + 0.024 * added : 0.52 + 0.045 * added
       g.start.copy(from)
       g.position.copy(from)
       if (!shaft) g.position.y = Math.max(FLOOR_LIMIT, g.position.y)
@@ -124,11 +126,11 @@ export class GrapplePulse {
       g.home
         .copy(center)
         .addScaledVector(this.offset, 0.8)
-        .addScaledVector(normal, 0.3 + 0.12 * (1 + Math.cos(angle * 2)))
+        .addScaledVector(normal, 0.32 + 0.12 * (1 + Math.cos(angle * 2)))
         .addScaledVector(this.side, Math.cos(angle) * spread)
         .addScaledVector(this.up, 0.075 + Math.sin(angle) * spread * 0.76)
       if (shaft) {
-        g.flight = 1.07 + added * 0.1
+        g.flight = 0.92 + added * 0.09
         g.gate.addScaledVector(normal, -0.3 * radius)
         g.home
           .copy(center)
@@ -150,9 +152,22 @@ export class GrapplePulse {
       best = -Infinity
     for (let i = 0; i < this.loot.length; i++) {
       const g = this.loot[i]!
-      if (!g.active || g.lane !== -1 || g.age < g.flight * 0.42 || !insideCone(ray, g.position)) continue
+      if (!g.active || g.lane !== -1 || g.age < g.flight * 0.14) continue
       this.offset.subVectors(g.position, ray.origin)
-      const score = this.offset.dot(ray.direction) / this.offset.length() - 0.001 * this.offset.length()
+      const distSq = this.offset.lengthSq()
+      if (distSq < 1e-8) {
+        result = g
+        break
+      }
+      const dist = Math.sqrt(distSq)
+      const forward = this.offset.dot(ray.direction)
+      const inCone = forward > 0 && forward >= dist * AIM_COSINE
+      // Generous magnetic aura near the beam cylinder or right beside the hand.
+      const perpSq = Math.max(0, distSq - forward * forward)
+      const nearBeam = forward > -0.15 && forward < 4.8 && perpSq <= 0.42 * 0.42
+      const nearHand = distSq <= 0.65 * 0.65
+      if (!inCone && !nearBeam && !nearHand) continue
+      const score = forward / dist - 0.002 * dist + (nearHand ? 0.3 : 0)
       if (score > best) {
         best = score
         result = g
@@ -174,7 +189,7 @@ export class GrapplePulse {
         const g = this.aim(ray)
         if (!g) break
         g.lane = i
-        g.pull = -i * 0.055
+        g.pull = -i * 0.042
         g.from.copy(g.position)
         this.links[i] = g
         this.pulling++
@@ -184,19 +199,21 @@ export class GrapplePulse {
       r = other ? this.aim(other) : null
     this.target = l
     this.idle += dt
-    if (this.idle > 1.3 && !this.pulling) this.chain = 0
+    if (this.idle > 1.45 && !this.pulling) this.chain = 0
     for (let i = 0; i < this.loot.length; i++) {
       const g = this.loot[i]!
       if (!g.active) continue
       g.age += dt
-      g.highlight = T.MathUtils.damp(g.highlight, g === l || g === r || g.lane >= 0 ? 1 : 0, 12, dt)
+      g.highlight = T.MathUtils.damp(g.highlight, g === l || g === r || g.lane >= 0 ? 1 : 0, 14, dt)
       if (g.lane >= 0) {
         g.pull += dt
-        const t = T.MathUtils.clamp(g.pull / (tier === 2 ? 0.41 : 0.52), 0, 1),
-          p = t * t * (3 - 2 * t)
+        const duration = tier === 2 ? 0.27 : 0.36
+        const t = T.MathUtils.clamp(g.pull / duration, 0, 1)
+        // Accelerating magnetic whip curve: smooth launch, snappy arrival into palm.
+        const p = t * t * (2.25 - 1.25 * t)
         g.position.lerpVectors(g.from, hand, p)
-        g.position.y += Math.sin(Math.PI * t) * (0.12 + 0.037 * g.lane)
-        g.position.x += Math.sin(Math.PI * t) * 0.052 * (g.lane - 1)
+        g.position.y += Math.sin(Math.PI * t) * (0.1 + 0.035 * g.lane)
+        g.position.x += Math.sin(Math.PI * t) * 0.048 * (g.lane - 1)
         if (t >= 1) {
           this.links[g.lane] = null
           g.active = false
@@ -219,6 +236,22 @@ export class GrapplePulse {
           g.position.y += 0.16 * 4 * q * (1 - q)
         }
       } else {
+        // Ambient magnetic pull: gems inside the wider field visibly lean and
+        // drift toward the extended beam so the player feels strong magnetism.
+        if (held && ray) {
+          this.offset.subVectors(g.home, ray.origin)
+          const along = this.offset.dot(ray.direction)
+          if (along > 0 && along < 5.2) {
+            ray.at(Math.max(0.25, along * 0.85), this.beamPoint)
+            const lateral = this.beamPoint.distanceTo(g.home)
+            if (lateral < 1.35) {
+              const pullRate = Math.min(1, dt * (2.2 - lateral * 1.15))
+              g.home.lerp(hand, pullRate * 0.48)
+              g.home.lerp(this.beamPoint, pullRate * 0.42)
+              g.highlight = Math.max(g.highlight, 0.55)
+            }
+          }
+        }
         const t = g.age - g.flight
         g.position.copy(g.home)
         g.position.y += (1 - Math.exp(-4 * t)) * 0.033 * Math.sin(g.phase + t * 2.18)

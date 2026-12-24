@@ -55,15 +55,17 @@ describe('自由画圈 · local-floor', () => {
     expect(new Vector3(...r.normal).dot(new Vector3(0.43, 0.32, 0.88).normalize())).toBeGreaterThan(0.99)
     expect(stroke(0.82, [0.32, 0.93, -0.2], 0.4, 0.1, 0.047).surfaceKind).toBe('desk')
   })
-  it('uses the exact 45% diameter closure threshold', () => {
-    const limit = 2 * Math.asin(0.45)
-    expect(stroke(1, [0, 0, 1], 0.5, limit).accepted).toBe(true)
-    expect(stroke(1, [0, 0, 1], 0.5, limit + 0.003)).toMatchObject({ accepted: false, reason: 'not_closed' })
+  it('accepts imperfect open loops and overshoot spirals while rejecting short arcs and retraces', () => {
+    // Open loop (~230° swept) and overshoot spiral (~420° swept) both succeed smoothly.
+    expect(stroke(1, [0, 0, 1], 0.5, 2.2).accepted).toBe(true)
+    expect(stroke(1, [0, 0, 1], 0.5, -1.2).accepted).toBe(true)
+    // Short arc (< 180°) still cleanly declines as not_closed.
+    expect(stroke(1, [0, 0, 1], 0.5, 3.6)).toMatchObject({ accepted: false, reason: 'not_closed' })
   })
-  it('recognizes 14 cm radius and gently declines a smaller loop', () => {
-    expect(stroke(1, [0, 0, 1], 0.14).accepted).toBe(true)
-    expect(stroke(1, [0, 0, 1], 0.139)).toMatchObject({ accepted: false, reason: 'too_small' })
-    expect(stroke(1, [0, 0, 1], 14).radius).toBe(1.35)
+  it('recognizes 8 cm radius and gently declines a tiny loop, clamping huge circles to 1.55 m', () => {
+    expect(stroke(1, [0, 0, 1], 0.08).accepted).toBe(true)
+    expect(stroke(1, [0, 0, 1], 0.075)).toMatchObject({ accepted: false, reason: 'too_small' })
+    expect(stroke(1, [0, 0, 1], 14).radius).toBe(1.55)
   })
   it('supports very long traces and reuses the sample tuple safely', () => {
     expect(stroke(1, [0.1, 0.13, 1], 0.8, 0.01, 0, false, 6000).accepted).toBe(true)
