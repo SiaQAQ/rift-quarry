@@ -11,6 +11,7 @@ import {
 } from '../shaders/HandcraftedCelRockShader'
 import { SparkleMoteField, VolumetricSunbeam } from '../shaders/Atmosphere'
 import type { GemId, Vec3Tuple } from '../types/contracts'
+import type { LightPhase, OrePhaseTrait } from '../types/contracts-v2'
 
 export function sampleRock(theme: Theme) {
   const c = new Carving(),
@@ -29,6 +30,8 @@ export interface OreSite {
   readonly gemId: GemId
   readonly center: Vec3Tuple
   readonly height: number
+  readonly phaseTrait?: OrePhaseTrait
+  readonly isPeekSecret?: boolean
 }
 
 export function cavern(theme: CaveTheme) {
@@ -43,10 +46,19 @@ export function cavern(theme: CaveTheme) {
   const stone = (k = 1): Paint => [tint(p.lit, k), tint(p.shadow, k)]
   const sand: Paint = day ? [0xd1bb93, 0x787581] : [0xa08366, 0x45495b]
   const timber: Paint = [0x94684c, 0x523e40]
-  const ore = (id: GemId, x: number, y: number, z: number, h: number, lean = 0) => {
+  const ore = (
+    id: GemId,
+    x: number,
+    y: number,
+    z: number,
+    h: number,
+    lean = 0,
+    phaseTrait: OrePhaseTrait = 'neutral',
+    isPeekSecret = false,
+  ) => {
     const center: Vec3Tuple = [x - 0.36 * h * Math.sin(lean), y + 0.38 * h, z + 0.03 * h]
     gems.node(sites.length, center).cluster(id, x, y, z, h, lean)
-    sites.push({ gemId: id, center, height: h })
+    sites.push({ gemId: id, center, height: h, phaseTrait, isPeekSecret })
     c.paint(stone(0.9))
       .pose(x, y - 0.07 * h, z, 0.03, 0.17)
       .stone(0.88 * h, 0.31 * h, 0.73 * h, 6)
@@ -137,16 +149,15 @@ export function cavern(theme: CaveTheme) {
       .pose(x, y - 0.065, z)
       .stone(w, 0.14, 0.81, 7)
   }
-  ore(day ? 'prism_quartz' : 'honey_citrine', -0.686, -0.55, -0.39, 0.53, -0.23)
-  ore(day ? 'honey_citrine' : 'nebula_amethyst', 0.515, -0.65, -0.29, 0.43, 0.18)
-  ore('nebula_amethyst', -0.719, -0.135, -1.79, 0.43, -0.14)
-  ore('prism_quartz', 0.731, 0.24, -2.37, 0.315, 0.17)
-  ore('honey_citrine', 0.899, -0.43, -1.26, 0.28, 0.24)
-  ore('prism_quartz', -0.81, -0.44, -4.33, 0.44, -0.15)
-  ore('honey_citrine', 0.62, -0.42, -5.61, 0.39, 0.2)
-  // The moonstone belongs to the minecart finale. The small foreground
-  // specimen uses the same cut and placement, and now awards ordinary quartz.
-  ore('prism_quartz', -0.374, -0.753, -0.37, 0.19, -0.25)
+  ore(day ? 'prism_quartz' : 'honey_citrine', -0.686, -0.55, -0.39, 0.53, -0.23, 'neutral', false)
+  ore(day ? 'honey_citrine' : 'nebula_amethyst', 0.515, -0.65, -0.29, 0.43, 0.18, 'day_only', false)
+  ore('nebula_amethyst', -0.719, -0.135, -1.79, 0.43, -0.14, 'neutral', false)
+  ore('prism_quartz', 0.731, 0.24, -2.37, 0.315, 0.17, 'night_only', false)
+  ore('honey_citrine', 0.899, -0.43, -1.26, 0.28, 0.24, 'dual_shell', false)
+  ore('prism_quartz', -0.81, -0.44, -4.33, 0.44, -0.15, 'day_only', false)
+  ore('honey_citrine', 0.62, -0.42, -5.61, 0.39, 0.2, 'night_only', false)
+  // Tucked just inside the foreground rift lip: peeking / leaning reveals this blind-spot secret nook!
+  ore('prism_quartz', -0.374, -0.753, -0.37, 0.19, -0.25, 'neutral', true)
   c.paint(stone()).pose(-0.44, -0.857, -0.46).stone(0.49, 0.2, 0.43, 6)
   c.pose(0.52, -0.789, -0.395).stone(0.63, 0.276, 0.47, 7)
   c.pose(-0.53, -0.895, -0.82).stone(0.514, 0.22, 0.47, 6)
@@ -189,5 +200,8 @@ export function cavern(theme: CaveTheme) {
   const oreMesh = gems.build()
   root.add(walls, oreMesh, SparkleMoteField(theme), VolumetricSunbeam(theme))
   root.name = theme
-  return Object.assign(root, { sites, state: gems.state })
+  const setLightPhase = (_phase: LightPhase) => {
+    /* Wall switches between sunlit_canyon (day) and twilight_mine (night) galleries directly */
+  }
+  return Object.assign(root, { sites, state: gems.state, phase: gems.phase, setLightPhase })
 }

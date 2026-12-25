@@ -71,40 +71,46 @@ describe('Safe resonance and merged node state', () => {
     expect(state[0]!.x).toBeGreaterThan(0)
     expect(mine.chips.filter((c) => c.life > 0)).toHaveLength(6)
   })
-  it.each([0.17, 4.21, -1])('rejects out-of-band remote swings from %s m', (distance) => {
+  it.each([7.3, -1])('rejects out-of-band remote throws from %s m', (distance) => {
     const { mine, ray, head } = fixture('honey_citrine', distance)
     expect(mine.strike(ray, head)).toBe(false)
   })
-  it('accepts actual head contact and ignores misses outside the aperture', () => {
-    const { mine, ray } = fixture('prism_quartz', 0.18, -0.08)
-    expect(mine.strike(ray, v(0, 1.3, 0.02))).toBe(true)
+  it('throws cleanly from close range and ignores misses outside the aperture', () => {
+    const { mine, ray } = fixture('prism_quartz', 0.25, -0.08)
+    expect(mine.strike(ray, v(0, 1.3, 0.25))).toBe(true)
+    mine.update(0.6)
     expect(mine.nodes[0]!.hp).toBe(2)
     expect(mine.aim(new T.Ray(v(2, 1.3, 1), forward))).toBe(-1)
   })
-  it('uses trigger, forward velocity, tracking discontinuity protection, cooldown and re-arming', () => {
+  it('uses trigger, light flick velocity, tracking discontinuity protection, cooldown and re-arming', () => {
     const { mine, ray, head } = fixture()
     expect(mine.sampleSwing(0.016, ray, head, false)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head, true)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.002)), true)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.012)), true)).toBe(true)
-    mine.update(0.42)
+    // Wait for full physical boomerang flight + return to hand.
+    mine.update(0.72)
     expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.015)), true)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head, true)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0.25, 0)), true)).toBe(false)
     expect(mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.017)), true)).toBe(true)
   })
   it.each(['prism_quartz', 'nebula_amethyst'] as const)(
-    'fractures %s, ejects five treasures and refreshes on redraw',
+    'fractures %s via boomerang throws, ejects five treasures and refreshes on redraw',
     (id) => {
       const { mine, ray, head, state } = fixture(id)
       const hp = id === 'nebula_amethyst' ? 4 : 3
       const hits = vi.fn()
       mine.onHit = hits
       expect(mine.nodes[0]!.maxHp).toBe(hp)
-      for (let i = 0; i < hp; i++) {
+      let hitsDone = 0
+      while (!mine.nodes[0]!.fractured && hitsDone < hp) {
+        // Let perfect-catch window expire so we test exact 1-dmg steps cleanly.
+        mine.update(0.6, head)
         expect(mine.strike(ray, head)).toBe(true)
-        for (let j = 0; j < 25; j++) mine.update(1 / 60)
-        expect(mine.nodes[0]!.hp).toBe(hp - 1 - i)
+        for (let j = 0; j < 45; j++) mine.update(1 / 60, head)
+        hitsDone++
+        expect(mine.nodes[0]!.hp).toBe(hp - hitsDone)
       }
       expect(hits.mock.calls.map((c) => c[1])).toEqual(Array.from({ length: hp }, (_, i) => i))
       expect(mine.empty).toBe(true)
@@ -130,7 +136,7 @@ describe('Safe resonance and merged node state', () => {
     })
     expect(fx.inspection).toHaveLength(GEM_IDS.length)
   })
-  it('reuses all buffers across 24 complete galleries and 960 collected treasures', () => {
+  it('reuses all buffers across 24 complete dual-phase galleries and 960+ collected treasures', () => {
     const mine = new ResonanceMining(),
       g = mine.grapple,
       fx = new HarvestEffects()
@@ -153,14 +159,19 @@ describe('Safe resonance and merged node state', () => {
     }
     for (let cycle = 0; cycle < 24; cycle++) {
       const cave = caves[cycle % 2]!
-      mine.bind(cave.sites, cave.state, frame)
+      mine.bind(cave.sites, cave.state, frame, false, cave.phase)
       const tier = cycle % 2 ? 2 : 1
+      mine.tier = tier
       for (const n of mine.nodes) {
+        if (n.fractured) continue
         ray.direction.subVectors(n.world, origin).normalize()
-        for (let hit = 0; hit < n.maxHp; hit++) {
-          if (!mine.strike(ray, origin)) throw Error('Missed ' + n.id)
-          for (let frame = 0; frame < 14; frame++) {
-            mine.update(1 / 36)
+        for (let attempt = 0; attempt < 6 && !n.fractured; attempt++) {
+          // Match light phase cleanly for day_only, night_only, and dual_shell!
+          const wantNight = n.phaseTrait === 'night_only' || (n.phaseTrait === 'dual_shell' && !n.shellIntact)
+          mine.setLightPhase(wantNight ? 'night' : 'day', true)
+          if (!mine.strike(ray, origin, +n.id.slice(4), true, true)) throw Error('Missed ' + n.id)
+          for (let f = 0; f < 30; f++) {
+            mine.update(1 / 36, origin)
             g.update(1 / 36, ray, origin, false, tier)
             fx.update(1 / 36, (time += 1 / 36), mine)
           }
@@ -168,13 +179,13 @@ describe('Safe resonance and merged node state', () => {
       }
       expect(mine.empty).toBe(true)
       expect(g.activeCount).toBe(40)
-      for (let frame = 0; g.activeCount && frame < 1350; frame++) {
+      for (let f = 0; g.activeCount && f < 600; f++) {
         for (const item of g.loot)
           if (item.active && item.lane < 0) {
             ray.direction.subVectors(item.position, origin).normalize()
             break
           }
-        mine.update(1 / 48)
+        mine.update(1 / 48, origin)
         g.update(1 / 48, ray, origin, true, tier)
         fx.update(1 / 48, (time += 1 / 48), mine)
         if (
@@ -199,8 +210,9 @@ describe('Safe resonance and merged node state', () => {
     const g = mine.grapple
     g.scatter('prism_quartz', v(0, 1, 0), v(0, 1, 0), v(0, 0, 1), 0.7, 62)
     for (let i = 0; i < 3; i++) {
+      mine.update(0.6, head) // let perfect-catch window expire so each hit deals 1 dmg
       expect(mine.strike(ray, head)).toBe(true)
-      mine.update(0.66)
+      mine.update(0.8, head)
     }
     expect(mine.strike(ray, head)).toBe(false)
     expect(mine.nodes[0]!.hp).toBe(1)
@@ -238,20 +250,20 @@ describe('Grapple assist', () => {
       expect(insideCone(ray, v(Math.sin(a), 1, 1.7 - Math.cos(a)))).toBe(angle <= 24)
     }
   })
-  it.each([1, 2] as const)('enforces simultaneous tier %s lock limit and collects exactly once', (tier) => {
+  it.each([1, 2] as const)('enforces simultaneous tier %s vortex limit (4 / 8) and collects exactly once', (tier) => {
     const g = new GrapplePulse(),
       onCollect = vi.fn()
     g.onCollect = onCollect
-    g.scatter('nebula_amethyst', v(0, 1, -1), v(0, 1, 0), v(0, 0, 1), 0.43, 5)
+    g.scatter('nebula_amethyst', v(0, 1, -1), v(0, 1, 0), v(0, 0, 1), 0.43, 10)
     for (let i = 0; i < 60; i++) g.update(1 / 60, ray, ray.origin, false, tier)
     g.update(0.01, ray, ray.origin, true, tier)
-    expect(g.pulling).toBe(tier === 1 ? 1 : 3)
-    for (let i = 0; i < 300; i++) {
+    expect(g.pulling).toBe(tier === 1 ? 4 : 8)
+    for (let i = 0; i < 120; i++) {
       g.update(1 / 60, ray, ray.origin, true, tier)
-      expect(g.pulling).toBeLessThanOrEqual(tier === 1 ? 1 : 3)
+      expect(g.pulling).toBeLessThanOrEqual(tier === 1 ? 4 : 8)
     }
     expect(g.activeCount).toBe(0)
-    expect(onCollect.mock.calls.map((c) => c[1])).toEqual([0, 1, 2, 3, 4])
+    expect(onCollect.mock.calls.map((c) => c[1])).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
     expect(onCollect.mock.calls.every((c) => c[0] === 'nebula_amethyst')).toBe(true)
   })
   it('bounds occupancy, supports controller loss and keeps every drop above the floor', () => {

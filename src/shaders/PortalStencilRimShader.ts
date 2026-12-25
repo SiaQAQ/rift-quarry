@@ -52,12 +52,20 @@ export function PortalStencilRimShader(
   width: T.IUniform<number>,
   ice: T.IUniform<number>,
   grand: T.IUniform<number> = { value: 0 },
+  tideWarn: T.IUniform<number> = { value: 0 },
 ) {
   const mat = new T.ShaderMaterial({
     name: 'PortalStencilRimShader',
     transparent: true,
     depthWrite: false,
-    uniforms: { uTime: clock, uWidth: width, uIce: ice, uGrand: grand, noiseMap: { value: brushNoise() } },
+    uniforms: {
+      uTime: clock,
+      uWidth: width,
+      uIce: ice,
+      uGrand: grand,
+      uTideWarn: tideWarn,
+      noiseMap: { value: brushNoise() },
+    },
     vertexShader: `
       ${boundary}
       void main(){
@@ -67,7 +75,7 @@ export function PortalStencilRimShader(
     `,
     fragmentShader: `
       ${boundary}
-      uniform float uIce,uGrand;
+      uniform float uIce,uGrand,uTideWarn;
       uniform sampler2D noiseMap;
       float hash(float seed) {return fract(sin(seed*17.53+2.7)*437.429);}
       // Irregular tapering dry-brush forks, with widely varying lengths.
@@ -111,6 +119,14 @@ export function PortalStencilRimShader(
         float cracks=fracture(a,d);
         float alpha=light*(.95+.19*b)+.68*curl+.87*dust+.19*exp(-abs(d)*1.6)+wisps+cracks+chips;
         vec3 col=mix(hue,vec3(1.,.995,.93),smoothstep(.15,.83,light+.31*curl+.56*chips+.45*cracks));
+        if(uTideWarn>.005){
+          // 3-second pre-tide breathing pulse along the rift rim in alternating day/night phase colors.
+          float breath=.5+.5*sin(uTime*7.2+a*3.);
+          vec3 targetHue=mix(ice,gold,uIce);
+          float tideBand=exp(-abs(d-.14*sin(uTime*5.5))*7.5)*(.55+.45*breath);
+          col=mix(col,mix(targetHue,vec3(1.,.98,.86),.35*breath),uTideWarn*clamp(tideBand*1.2,0.,1.));
+          alpha+=uTideWarn*tideBand*.65;
+        }
         if(uGrand>.002){
           float knot=sin(6.*a-uTime*.78);
           float chord=.52+.345*knot;

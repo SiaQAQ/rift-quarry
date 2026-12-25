@@ -225,6 +225,10 @@ export function critters(kind: Species, count = 1) {
     'aMood',
     new T.InstancedBufferAttribute(new Float32Array(count * 3), 3).setUsage(T.DynamicDrawUsage),
   )
+  geo.setAttribute(
+    'aShield',
+    new T.InstancedBufferAttribute(new Float32Array(count * 2), 2).setUsage(T.DynamicDrawUsage),
+  )
   const material = new T.ShaderMaterial({
     name: kind,
     uniforms: { uTime: clock, uBrush: { value: brushNoise() } },
@@ -235,6 +239,7 @@ export function critters(kind: Species, count = 1) {
     vertexShader: `
       attribute float aPart;
       attribute vec3 pigment,shade,aMood;
+      attribute vec2 aShield;
       varying vec3 vPaint;
       varying vec2 vUV;
       varying float vAlpha;
@@ -261,7 +266,14 @@ export function critters(kind: Species, count = 1) {
         vAlpha=aPart==1.?.68:1.;
         float stripe=sin(phase*.33+abs(position.x)*7.+position.y*4.);
         color+=vec3(.049,.098,.102)*smoothstep(.48,.98,stripe)*step(.5,aPart);
-        color+=vec3(.113,.14,.145)*pow(max(0.,1.-abs(n.z)),3.);
+        float rim=pow(max(0.,1.-abs(n.z)),2.6);
+        color+=vec3(.113,.14,.145)*rim;
+        if(aShield.y>.05){
+          // Shadow Shield (+1): velvety amethyst-indigo aura; Flare Shell (-1): warm pale solar crust.
+          vec3 shieldCol=aShield.x>0.?vec3(.48,.34,.88):vec3(1.,.84,.42);
+          float pulse=.65+.35*sin(uTime*5.2+position.y*6.);
+          color=mix(color,shieldCol,aShield.y*(.26+.48*rim)*pulse);
+        }
         color=mix(color,vec3(1.,.809,.655),aMood.y*.23);
         vPaint=mix(color,vec3(1.,.995,.871),aMood.x*.94);
         gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(p,1.);

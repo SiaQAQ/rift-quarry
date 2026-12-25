@@ -12,6 +12,7 @@ import {
 } from '../shaders/HandcraftedCelRockShader'
 import { SparkleMoteField } from '../shaders/Atmosphere'
 import type { BiomeId, GemId, Vec3Tuple } from '../types/contracts'
+import type { LightPhase, OrePhaseTrait } from '../types/contracts-v2'
 
 type VerticalTheme = Extract<BiomeId, 'misty_shaft' | 'starlight_dome'>
 // A distant painted plane, viewed through real concentric tiers. The spiral
@@ -21,12 +22,12 @@ function horizon(sky: boolean) {
     new T.PlaneGeometry(16, 16).translate(0, 0, -8.25),
     new T.ShaderMaterial({
       name: sky ? 'Starlight vault' : 'Well of amber',
-      uniforms: { uTime: clock, noiseMap: { value: brushNoise() } },
+      uniforms: { uTime: clock, uPhaseShift: { value: 0 }, noiseMap: { value: brushNoise() } },
       vertexShader: `varying vec2 v;
       void main(){v=position.xy;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
       fragmentShader: `
       uniform sampler2D noiseMap;
-      uniform float uTime;
+      uniform float uTime, uPhaseShift;
       varying vec2 v;
       float hash(vec2 p){return fract(sin(dot(p,vec2(17.92,73.43)))*4357.41);}
       float stars(vec2 p){
@@ -52,11 +53,13 @@ function horizon(sky: boolean) {
           float moon=length(v-vec2(-.61,1.02));
           col+=exp(-moon*3.5)*vec3(.31,.41,.42);
           col=mix(col,vec3(.87,.953,.994),1.-smoothstep(.341,.356,moon+b*.023));
+          if(uPhaseShift<-.01) col=mix(col,vec3(.68,.79,.88)+vec3(.18,.15,.08)*exp(-r*1.1),(-uPhaseShift)*.62);
         `
             : `
           float fog=clamp(1.09-.38*r+.093*sin(5.*r+2.*a-uTime*.32)+b*.18+w*.38,.0,1.);
           vec3 col=mix(vec3(.41,.533,.565),vec3(.949,.784,.545),fog);
           col+=.18*exp(-r*1.8)+stars(v*5.)*.46;
+          if(uPhaseShift>.01) col=mix(col,mix(vec3(.16,.24,.38),vec3(.26,.68,.74),fog)+stars(v*5.)*.42,uPhaseShift*.68);
         `
         }
         gl_FragColor=vec4(col,1.);
@@ -183,17 +186,34 @@ export function verticalCavern(theme: VerticalTheme) {
         .tube(0.061, 0.035, 6)
     }
   }
-  const ore = (id: GemId, a: number, r: number, d: number, h: number) => {
+  const ore = (
+    id: GemId,
+    a: number,
+    r: number,
+    d: number,
+    h: number,
+    phaseTrait: OrePhaseTrait = 'neutral',
+    isPeekSecret = false,
+  ) => {
     const lean = a + Math.PI * 0.5
     const base = polar(a, r, d)
     const center = polar(a, r - 0.395 * h, d - 0.038 * h)
     gems.node(sites.length, center).cluster(id, ...base, h, lean)
-    sites.push({ gemId: id, center, height: h })
+    sites.push({ gemId: id, center, height: h, phaseTrait, isPeekSecret })
     c.paint(sky ? [0x6577a0, 0x394765] : [0x83998c, 0x495e59])
       .pose(...polar(a, r + 0.071, d + 0.06), -0.075, 0.12, lean)
       .stone(h * 1.24, h * 0.56, h * 0.94, 6)
   }
   if (sky) {
+    const skyTraits: readonly OrePhaseTrait[] = [
+      'neutral',
+      'night_only',
+      'day_only',
+      'dual_shell',
+      'tide_flash',
+      'night_only',
+      'tide_flash',
+    ]
     for (let i = 0; i < 7; i++)
       ore(
         i % 2 ? 'prism_quartz' : 'nebula_amethyst',
@@ -201,23 +221,31 @@ export function verticalCavern(theme: VerticalTheme) {
         1.04 + 0.117 * (i % 3),
         0.69 + (i % 3) * 1.04,
         0.36 + 0.14 * (i % 2),
+        skyTraits[i]!,
+        i === 0,
       )
   } else {
-    ore('aurora_emerald', 2.92, 0.94, 0.88, 0.59)
-    ore('honey_citrine', -0.39, 0.92, 0.72, 0.47)
-    ore('prism_quartz', -1.91, 1.06, 1.04, 0.43)
-    ore('honey_citrine', 1.31, 1.09, 1.87, 0.55)
-    ore('aurora_emerald', 0.38, 1.14, 2.93, 0.53)
-    ore('honey_citrine', -2.51, 1.07, 3.61, 0.39)
-    ore('prism_quartz', 2.41, 1.29, 4.58, 0.41)
-    ore('aurora_emerald', -1.32, 1.24, 5.23, 0.54)
+    ore('aurora_emerald', 2.92, 0.94, 0.88, 0.59, 'neutral', false)
+    ore('honey_citrine', -0.39, 0.92, 0.72, 0.47, 'day_only', true)
+    ore('prism_quartz', -1.91, 1.06, 1.04, 0.43, 'night_only', false)
+    ore('honey_citrine', 1.31, 1.09, 1.87, 0.55, 'dual_shell', false)
+    ore('aurora_emerald', 0.38, 1.14, 2.93, 0.53, 'tide_flash', false)
+    ore('honey_citrine', -2.51, 1.07, 3.61, 0.39, 'night_only', false)
+    ore('prism_quartz', 2.41, 1.29, 4.58, 0.41, 'day_only', false)
+    ore('aurora_emerald', -1.32, 1.24, 5.23, 0.54, 'tide_flash', false)
   }
   const material = HandcraftedCelRockShader(theme, true)
   material.uniforms.uFogRange!.value.set(1.55, sky ? 9.8 : 8.3)
   if (!sky) material.uniforms.uFogColor!.value.setRGB(0.86, 0.738, 0.558)
   const wall = new T.Mesh(c.geometry(), material)
   wall.name = sky ? 'Hanging crystal shelves' : 'Spiral moss terraces'
+  const skyPlane = horizon(sky)
   root.name = theme
-  root.add(wall, gems.build(), SparkleMoteField(theme), horizon(sky))
-  return Object.assign(root, { sites, state: gems.state })
+  root.add(wall, gems.build(), SparkleMoteField(theme), skyPlane)
+  const setLightPhase = (phase: LightPhase) => {
+    const shift = sky ? (phase === 'day' ? -1 : 0) : phase === 'night' ? 1 : 0
+    material.uniforms.uPhaseShift!.value = shift
+    skyPlane.material.uniforms.uPhaseShift!.value = shift
+  }
+  return Object.assign(root, { sites, state: gems.state, phase: gems.phase, setLightPhase })
 }

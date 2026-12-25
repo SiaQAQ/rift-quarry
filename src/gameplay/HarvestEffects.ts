@@ -6,7 +6,7 @@ import { cradle } from '../assets/Equipment'
 import { Gems } from '../assets/Gems'
 import { pixels } from '../shaders/Atmosphere'
 import { CHIP_COUNT, type ResonanceMining } from './ResonanceMining'
-import { LOOT_CAPACITY } from './GrapplePulse'
+import { LOOT_CAPACITY, MAX_VORTEX_LANES } from './GrapplePulse'
 
 const CAPACITY = CHIP_COUNT + LOOT_CAPACITY
 const STARS = LOOT_CAPACITY * 3 + 8 * 26 + CHIP_COUNT
@@ -23,6 +23,7 @@ function jewels() {
   mesh.instanceMatrix.setUsage(T.DynamicDrawUsage)
   return mesh
 }
+
 function sparkleBatch() {
   const geo = new T.BufferGeometry()
   geo.setAttribute(
@@ -59,7 +60,7 @@ function sparkleBatch() {
 }
 
 // None of these objects belongs to the stencilled cave subtree. Their transforms
-// and vertex buffers are reused even at the crest of a three-strand pull.
+// and vertex buffers are reused even at the crest of an 8-gem hyper-vortex pull.
 export class HarvestEffects {
   readonly root = new T.Group()
   readonly pool = jewels()
@@ -71,17 +72,27 @@ export class HarvestEffects {
   readonly pointer = new T.Vector3()
   readonly beamEnd = new T.Vector3()
   readonly guideBeacon = new T.Vector3()
+  readonly hazardA = new T.Vector3()
+  readonly hazardB = new T.Vector3()
+  readonly hazardCenter = new T.Vector3()
   beamStrength = 0
   beamPulling = false
   showBeacon = false
   showPointer = false
   aimEnabled = false
   charge = 0
+  perfectCatchGlow = 0
+  dodgeInspireGlow = 0
+  hazardMode: 0 | 1 | 2 = 0 // 0=none, 1=mist_sweep, 2=shockwave_ring
+  hazardRadius = 0.4
+  hazardAlpha = 0
   private trail = Array.from({ length: 9 }, () => new T.Vector3())
   private cursor = 0
   private samples = 0
   private swing = 0
   private effectPoint = new T.Vector3()
+  private arcPrev = new T.Vector3()
+  private arcCurr = new T.Vector3()
   private retreat = 0
   readonly inspection = GEM_IDS.map((id) => new Gems().single(id, 0, -0.5).sparkles(0, -0.5, 0, 1).build())
   private pivot = new T.Object3D()
@@ -92,9 +103,11 @@ export class HarvestEffects {
   private angle = 0
   private viewSize = 0
   private shown = -1
+
   get inspecting() {
     return this.shown >= 0
   }
+
   constructor() {
     this.root.add(this.pool, this.sparkle, this.wave, ...this.inspection)
     this.root.traverse((o) => {
@@ -103,9 +116,11 @@ export class HarvestEffects {
     })
     for (const obj of this.root.children) obj.visible = false
   }
+
   launch() {
     this.swing = 1
   }
+
   collect(point: T.Vector3, critter = false) {
     const b = this.burst[this.next++ % this.burst.length]!
     b.critter = critter
@@ -113,11 +128,13 @@ export class HarvestEffects {
     b.p.copy(point)
     b.age = 0
   }
+
   private star(x: number, y: number, z: number, weight: number) {
     const attrs = this.sparkle.geometry.attributes
     attrs.position!.setXYZ(this.pointCount, x, y, z)
     attrs.shine!.setX(this.pointCount++, weight)
   }
+
   private instance(
     p: T.Vector3,
     angle: number,
@@ -139,6 +156,7 @@ export class HarvestEffects {
     this.pool.setMatrixAt(this.count, obj.matrix)
     this.pool.geometry.attributes.aLoot!.setXYZ(this.count++, GEM_IDS.indexOf(id), highlight, alpha)
   }
+
   inspect(dt: number, id: GemId | null, held: boolean, palm: T.Object3D, drag?: number) {
     const target = id && held ? 1 : 0
     this.viewSize = T.MathUtils.damp(this.viewSize, target, 16, dt)
@@ -155,14 +173,25 @@ export class HarvestEffects {
     const gem = this.inspection[index]!
     cradle(gem, palm, this.angle, this.viewSize)
   }
+
   clear() {
     for (let i = 0; i < this.burst.length; i++) this.burst[i]!.age = 1
     for (let i = 0; i < this.inspection.length; i++) this.inspection[i]!.visible = false
     this.shown = -1
-    this.viewSize = this.retreat = this.swing = this.samples = this.beamStrength = 0
+    this.viewSize =
+      this.retreat =
+      this.swing =
+      this.samples =
+      this.beamStrength =
+      this.perfectCatchGlow =
+      this.dodgeInspireGlow =
+      this.hazardAlpha =
+        0
+    this.hazardMode = 0
     this.beamPulling = this.showBeacon = false
     this.pool.visible = this.wave.visible = this.sparkle.visible = false
   }
+
   update(dt: number, time: number, mine: ResonanceMining, swarm?: CritterSwarm) {
     this.count = this.pointCount = 0
     const loot = mine.grapple.loot
@@ -171,9 +200,9 @@ export class HarvestEffects {
       if (!g.active) continue
       const h =
         g.size *
-        T.MathUtils.smoothstep(g.age, 0, 0.19) *
+        T.MathUtils.smoothstep(g.age, 0, 0.16) *
         (1 + 0.18 * g.highlight) *
-        (1 - 0.68 * T.MathUtils.smoothstep(g.pull, 0.2, 0.38))
+        (1 - 0.65 * T.MathUtils.smoothstep(g.pull, 0.11, 0.21))
       this.instance(g.position, g.phase + time * 1.36, h, g.gemId, g.highlight, 1, false)
       for (let k = 0; k < 3; k++) {
         const a = g.phase + 2.094 * k + time * 1.6
@@ -222,79 +251,136 @@ export class HarvestEffects {
     }
     this.drawInk(dt, time, mine, swarm)
   }
+
   private drawInk(dt: number, time: number, mine: ResonanceMining, swarm?: CritterSwarm) {
     const fx = this.ink
     fx.begin()
     const n = mine.nodes[mine.right]
     if (this.aimEnabled && n && !n.fractured) {
-      fx.add(Ink.guide, this.tip, 0.0032, 0.82, 0, 0.0029, 1, n.world)
+      if (mine.gripping || this.charge > 0.02) {
+        // Curved dotted boomerang throw arc preview while gripping the hammer!
+        this.arcPrev.copy(this.tip)
+        for (let seg = 1; seg <= 3; seg++) {
+          const u = seg / 3
+          this.arcCurr.lerpVectors(this.tip, n.world, u)
+          this.arcCurr.y += Math.sin(Math.PI * u) * 0.085
+          fx.add(Ink.guide, this.arcPrev, 0.0038 + 0.002 * this.charge, 0.88, 0, 0.003, 1, this.arcCurr)
+          this.arcPrev.copy(this.arcCurr)
+        }
+      } else {
+        fx.add(Ink.guide, this.tip, 0.0032, 0.78, 0, 0.0029, 1, n.world)
+      }
       fx.add(Ink.aim, n.world, 0.65 * n.height * mine.scale, 0.94, time, 0.018)
-    } else if (this.showPointer) fx.add(Ink.aim, this.pointer, 0.044, 0.74, time, 0.004)
+      if (!mine.isNodeActiveInPhase(n)) {
+        const needNight = n.phaseTrait === 'night_only' || (n.phaseTrait === 'dual_shell' && !n.shellIntact)
+        fx.add(Ink.shield, n.world, 0.82 * n.height * mine.scale, 0.85, needNight ? -1 : 1, 0.018)
+      }
+    } else if (this.showPointer) {
+      fx.add(Ink.aim, this.pointer, 0.044, 0.74, time, 0.004)
+    }
+
     if (this.showBeacon) {
       const pulse = 0.62 + 0.34 * Math.sin(time * 3.8)
       fx.add(Ink.aim, this.guideBeacon, 0.14 + 0.04 * Math.sin(time * 3.8), pulse, time * 1.4, 0.022)
     }
-    if (this.aimEnabled && this.charge > 0.04)
-      fx.add(Ink.aim, this.tip, 0.127 - 0.08 * this.charge, 0.76 * this.charge, time * 4)
+    if (this.aimEnabled && this.charge > 0.04) {
+      fx.add(Ink.aim, this.tip, 0.132 - 0.08 * this.charge, 0.82 * this.charge, time * 4)
+      if (this.charge >= 1) fx.add(Ink.shield, this.tip, 0.095, 0.92, 1, 0.01)
+    }
+    if (this.perfectCatchGlow > 0.03) {
+      fx.add(Ink.shield, this.tip, 0.085 + 0.035 * this.perfectCatchGlow, 0.88 * this.perfectCatchGlow, 1, 0.008)
+    }
+    if (this.dodgeInspireGlow > 0.03) {
+      fx.add(Ink.shield, this.tip, 0.125, 0.92 * this.dodgeInspireGlow, 1, 0.014)
+    }
+
     const target = mine.grapple.target
     if (target && swarm?.focus == null) fx.add(Ink.loot, target.position, 0.095, 0.97, time, 0.021)
-    // Active left-hand magnetic grapple beam: tip anchor star + inward-flowing suction rings!
+
+    // Left-hand Hyper-Speed Magnetic Vortex: funnel mouth + 5 fast inward-streaming rings + extra T2 strands!
     if (this.beamStrength > 0.03) {
       const s = this.beamStrength
-      fx.add(Ink.bolt, this.beamEnd, (this.beamPulling ? 0.072 : 0.056) * s, 0.94 * s, time * 2, 0.014)
-      fx.add(Ink.absorb, this.beamEnd, (this.beamPulling ? 0.14 : 0.1) * s, 0.82 * s, time * 3, 0.01)
-      fx.add(Ink.absorb, this.muzzle, 0.052 * s, 0.72 * s, time * 4)
-      for (let k = 0; k < 3; k++) {
-        // Rings stream FROM the extended grapple tip BACK into the hand muzzle.
-        const u = 1 - ((time * (this.beamPulling ? 2.5 : 1.8) + k / 3) % 1)
+      fx.add(Ink.bolt, this.beamEnd, (this.beamPulling ? 0.078 : 0.058) * s, 0.95 * s, time * 2, 0.014)
+      fx.add(Ink.absorb, this.beamEnd, (this.beamPulling ? 0.17 : 0.12) * s, 0.86 * s, time * 3, 0.012)
+      fx.add(Ink.absorb, this.muzzle, 0.052 * s, 0.78 * s, time * 4)
+      for (let k = 0; k < 5; k++) {
+        // Vortex rings rush rapidly FROM the wide funnel mouth BACK into the left palm muzzle!
+        const u = 1 - ((time * (this.beamPulling ? 3.8 : 2.5) + k / 5) % 1)
         this.effectPoint.lerpVectors(this.muzzle, this.beamEnd, u)
-        const ringAlpha = s * Math.sin(Math.PI * u) * (this.beamPulling ? 0.88 : 0.64)
-        fx.add(Ink.absorb, this.effectPoint, 0.028 + 0.068 * u, ringAlpha, time * 2 + k, 0.006)
+        const ringAlpha = s * Math.sin(Math.PI * u) * (this.beamPulling ? 0.92 : 0.68)
+        fx.add(Ink.absorb, this.effectPoint, 0.024 + 0.115 * u, ringAlpha, time * 3 + k, 0.008)
+      }
+      // Render starlight vortex filaments for extra simultaneously pulled gems (lanes 4..7 on T2).
+      for (let lane = 4; lane < MAX_VORTEX_LANES; lane++) {
+        const extra = mine.grapple.links[lane]
+        if (!extra) continue
+        fx.add(Ink.comet, this.muzzle, 0.016, 0.82 * s, time, 0.003, 1, extra.position)
       }
     }
+
     this.retreat = Math.max(0, this.retreat - dt * 3.6)
     if (this.retreat > 0)
       fx.add(Ink.absorb, this.muzzle, 0.025 + 0.089 * this.retreat, Math.min(1, this.retreat * 2), time)
+
+    // Environmental Body-Motion Hazards (crystal mist horizontal sweep / deep-shaft shockwave ring).
+    if (this.hazardMode === 1 && this.hazardAlpha > 0.01) {
+      fx.add(Ink.hazard, this.hazardA, 0.11, this.hazardAlpha, time, 0.016, 1, this.hazardB)
+    } else if (this.hazardMode === 2 && this.hazardAlpha > 0.01) {
+      fx.add(Ink.hazard, this.hazardCenter, this.hazardRadius, this.hazardAlpha, 12, 0.018)
+    }
+
     for (let i = 0; i < mine.waves.length; i++) {
       const w = mine.waves[i]!
       if (w.index < 0) continue
       const fade = Math.max(0, (w.age - w.duration) / 0.36)
       const strength = 1 - T.MathUtils.smoothstep(fade, 0.2, 1)
-      if (!w.thrown || w.hit) {
-        for (let k = 0; k < 3; k++) {
-          const t = T.MathUtils.clamp(w.age / Math.max(0.0001, w.duration) - 0.196 * k, 0, 1)
-          this.effectPoint.lerpVectors(w.start, w.end, t)
+      if (w.hit) {
+        fx.add(Ink.flash, w.end, 0.058, 1.05 * strength, fade, 0.18 + 0.08 * fade)
+        if (w.wide) {
           fx.add(
-            w.wide ? Ink.fan : Ink.wave,
-            this.effectPoint,
-            0.045 + 0.066 * fade,
-            strength * (0.91 - 0.23 * k) * T.MathUtils.smoothstep(t, 0, 0.12),
-            k * 0.78,
-            (0.108 + 0.08 * fade - 0.017 * k) * t,
-            w.charged ? 2.16 : w.wide ? 1.68 : 1,
+            Ink.fan,
+            w.end,
+            0.05 + 0.07 * fade,
+            strength * 0.85,
+            0.5,
+            0.12 + 0.08 * fade,
+            w.charged ? 2.1 : 1.65,
           )
         }
+        if (w.secondary >= 0 && !w.ricochetHit) {
+          fx.add(Ink.trail, w.end, 0.018, 0.9, time, 0, 1, w.ricochetEnd)
+        }
       }
-      if (w.hit) {
-        fx.add(Ink.flash, w.end, 0.054, 1.05 * strength, fade, 0.17 + 0.08 * fade)
-        if (w.secondary >= 0) fx.add(Ink.flash, mine.nodes[w.secondary]!.world, 0.057, strength, fade, 0.156)
+      if (w.ricochetHit && w.secondary >= 0) {
+        const rf = Math.max(0, (w.age - w.ricochetTime) / 0.36)
+        const rs = 1 - T.MathUtils.smoothstep(rf, 0.2, 1)
+        fx.add(Ink.flash, w.ricochetEnd, 0.058, rs, rf, 0.16 + 0.06 * rf)
       }
     }
+
     const p = this.trail[this.cursor]!
     p.copy(this.tip)
     this.cursor = (this.cursor + 1) % this.trail.length
     this.samples = Math.min(this.trail.length, this.samples + 1)
     this.swing = Math.max(0, this.swing - dt * 1.79)
     if (this.aimEnabled && (this.swing > 0 || mine.flight.active)) {
-      const power = mine.flight.active ? 0.92 : Math.min(1, this.swing * 2)
-      // The brush crest rides the tip, with connected samples behind it.
-      fx.add(Ink.arc, this.tip, 0.119, power * 1.23, time, 0.025, 1.32)
+      const power = mine.flight.active ? (mine.flight.charged || mine.flight.perfectCatch ? 1 : 0.92) : Math.min(1, this.swing * 2)
+      fx.add(Ink.arc, this.tip, 0.122, power * 1.23, time, 0.025, 1.32)
       let recent = p
       for (let j = 1; j < this.samples; j++) {
         const old = this.trail[(this.cursor - 1 - j + this.trail.length) % this.trail.length]!
         const length = recent.distanceToSquared(old)
         if (length > 0.000003 && length < 1)
-          fx.add(Ink.trail, old, 0.022 * (1 - 0.09 * j), power * (1 - 0.102 * j), time, 0, 1, recent)
+          fx.add(
+            mine.flight.parryThrow ? Ink.comet : Ink.trail,
+            old,
+            0.024 * (1 - 0.09 * j),
+            power * (1 - 0.102 * j),
+            time,
+            0,
+            1,
+            recent,
+          )
         recent = old
       }
     }

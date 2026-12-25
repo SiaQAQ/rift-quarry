@@ -104,18 +104,22 @@ export class PerfBudgetHUD {
     g.roundRect(3, 3, 506, 192, 16)
     g.fill()
     g.stroke()
-    // Header row: Chapter + Keystones + Gems + compact perf pill
+    // Header row: Chapter + Phase + Seated pill + compact perf pill
+    const phaseLabel = game?.lightPhase === 'night' ? '🌙关灯' : '☀开灯'
+    const seatedLabel = game?.seatedMode ? '坐姿:开' : '坐姿:关'
     g.font = 'bold 20px "Microsoft YaHei UI", sans-serif'
     g.fillStyle = '#ffdf98'
     g.fillText(
-      (ride?.active ? '第四幕 · 晶窟矿车大圣殿' : '第' + '一二三四'[(state?.currentAct ?? 1) - 1] + '幕 · ' + (game?.location ?? '晨曦明窟')),
+      (ride?.active
+        ? '第四幕 · 晶窟矿车大圣殿'
+        : '第' + '一二三四'[(state?.currentAct ?? 1) - 1] + '幕 · ' + (game?.location ?? '晨曦明窟') + ' ' + phaseLabel),
       16,
       30,
-      260,
+      340,
     )
-    g.font = '18px sans-serif'
+    g.font = '17px sans-serif'
     g.fillStyle = '#bfeae5'
-    g.fillText('主晶 ' + keyTrack + '   宝石 ' + (game?.inventory ?? 0), 16, 56, 360)
+    g.fillText('主晶 ' + keyTrack + '  宝石 ' + (game?.inventory ?? 0) + '  ' + seatedLabel, 16, 56, 470)
     g.font = '15px Consolas, monospace'
     g.fillStyle = ok ? '#8fe6be' : '#ffb985'
     g.fillText(this.fps + 'fps · ' + this.calls + 'dc', 388, 30, 112)
@@ -154,7 +158,16 @@ export class PerfBudgetHUD {
         )
       }
       const tool = document.querySelector('#strikeVerb')
-      if (tool) setText(tool, state.hammerTier === 2 ? '长按蓄力' : '敲矿')
+      if (tool) setText(tool, state.hammerTier === 2 ? '甩锤·二连' : '甩锤·蓄力')
+      const lightLabel = document.querySelector('#light-label')
+      if (lightLabel) setText(lightLabel, game.lightPhase === 'night' ? '🌙关灯' : '☀开灯')
+      const seatedBtn = document.querySelector<HTMLButtonElement>('#seated-toggle')
+      if (seatedBtn) {
+        const on = game.seatedMode
+        if (seatedBtn.getAttribute('aria-pressed') !== String(on))
+          seatedBtn.setAttribute('aria-pressed', String(on))
+        setText(seatedBtn, on ? '舒适坐姿：开' : '舒适坐姿：关')
+      }
       setText(this.guide, info.headline + (game.saved ? '' : ' · 仅本局保存'))
       if (this.detailEl) setText(this.detailEl, info.detail)
       const next = ride?.active ? 'done' : game.nextSpatialTarget()
@@ -187,6 +200,10 @@ export class PerfBudgetHUD {
       if (data.inspection !== String(game.inspecting)) data.inspection = String(game.inspecting)
       if (data.desk !== String(game.beaconVisible)) data.desk = String(game.beaconVisible)
       if (data.cathedral !== String(!!ride?.active)) data.cathedral = String(!!ride?.active)
+      if (data.phase !== game.lightPhase) data.phase = game.lightPhase
+      if (data.seated !== String(game.seatedMode)) data.seated = String(game.seatedMode)
+      if (data.dodge !== String(game.motion.hasDodgeCrit)) data.dodge = String(game.motion.hasDodgeCrit)
+      if (data.tide !== String(game.tide.isWarning)) data.tide = String(game.tide.isWarning)
     }
     if (!this.fps) return
     const sample: PerfBudgetSnapshot = {

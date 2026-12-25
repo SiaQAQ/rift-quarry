@@ -136,7 +136,8 @@ export class Stroke {
     this.cursor.visible = false
   }
   toggle() {
-    this.theme = this.theme === 'sunlit_canyon' ? 'twilight_mine' : 'sunlit_canyon'
+    const currentDay = this.game?.lightPhase ? this.game.lightPhase === 'day' : this.theme === 'sunlit_canyon'
+    this.theme = currentDay ? 'twilight_mine' : 'sunlit_canyon'
     this.portals.setActiveBiome(this.theme)
     this.game?.change(this.theme)
     queueMicrotask(this.onChange)

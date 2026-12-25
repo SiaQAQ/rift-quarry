@@ -901,10 +901,50 @@ body.cathedral #reset {
   color: #c8dedc;
   border-color: #c8dedc55;
 }
+.journey-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 2px;
+}
+#seated-toggle {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(253, 248, 233, 0.92);
+  color: #2f5b5d;
+  border: 1px solid rgba(90, 128, 126, 0.4);
+  white-space: nowrap;
+}
+#seated-toggle[aria-pressed='true'] {
+  background: #235054;
+  color: var(--gold);
+  border-color: #e6b86a;
+}
+#seated-toggle:hover {
+  border-color: #c99441;
+}
+#journey[data-tide='true'] #guide {
+  color: #7b4a0d;
+}
+#journey[data-dodge='true'] .summary {
+  box-shadow: 0 0 0 2px #e6aa42, 0 4px 16px rgba(230, 170, 66, 0.25);
+}
+body.cathedral #seated-toggle {
+  background: rgba(20, 44, 52, 0.85);
+  color: #e6f4f1;
+  border-color: rgba(255, 223, 152, 0.42);
+}
 @media (max-width: 900px) {
   #guide-detail,
   #keystones {
     display: none;
   }
+  #seated-toggle {
+    font-size: 11px;
+    padding: 2px 8px;
+  }
 }
+
 

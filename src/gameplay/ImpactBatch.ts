@@ -4,7 +4,7 @@ import type { Vec3Tuple } from '../types/contracts'
 
 // Each item is either a world-centred billboard or a thin band between two
 // world points. The vertex shader projects each point separately for each eye.
-export const INK_CAPACITY = 56
+export const INK_CAPACITY = 72
 export const Ink = {
   aim: 0,
   loot: 1,
@@ -19,6 +19,9 @@ export const Ink = {
   trail: 10,
   comet: 11,
   hit: 12,
+  orb: 13,
+  hazard: 14,
+  shield: 15,
 } as const
 const corners: readonly Vec3Tuple[] = [
   [-1, -1, 0],
@@ -72,7 +75,7 @@ export class ImpactBatch {
           vec3 b=(viewMatrix*vec4(aEnd.xyz,1.)).xyz;
           uvInk=position.xy;
           vec3 p=a;
-          if(kind>8.5&&kind<11.5){
+          if((kind>8.5&&kind<11.5)||(kind>13.5&&kind<14.5&&distance(a,b)>.02)){
             // World ribbon: each end has its own projection depth.
             vec2 dir=b.xy/max(.01,-b.z)-a.xy/max(.01,-a.z);
             vec2 normal=normalize(vec2(-dir.y,dir.x)+vec2(.000001));
@@ -96,6 +99,7 @@ export class ImpactBatch {
         const vec3 coral=vec3(1.,.505,.391);
         const vec3 cream=vec3(1.,.989,.834);
         const vec3 frost=vec3(.86,1.,.996);
+        const vec3 violet=vec3(.62,.44,.98);
         float stroke(float d,float w){return exp(-abs(d)*w);}
         float crossLight(vec2 p,float thin){
           vec2 s=abs(p);
@@ -131,7 +135,7 @@ export class ImpactBatch {
               strength+=.72*stroke(d+.159,31.)*smoothstep(.0,.63,abs(v.x));
               tint=mix(pool,honey,.39+.55*cos(a*2.));
             }
-          }else if(k<5.5||k>11.5){
+          }else if(k<5.5||(k>11.5&&k<12.5)){
             if(k>11.5){tint=pool;light=frost;}
             float rays=pow(max(0.,cos(8.*a+t*.43)),8.)+.77*pow(max(0.,cos(13.*a)),28.);
             strength=1.6*crossLight(v,54.)+1.24*exp(-r*4.84)+rays*exp(-r*2.95)*1.8;
@@ -149,7 +153,7 @@ export class ImpactBatch {
             tint=pool;light=frost;
             float cut=abs(v.x)*1.4+abs(v.y);
             strength=(1.-smoothstep(.21,.5,cut))+.89*crossLight(v,21.)+.68*stroke(r-.53,22.)+.7*exp(-r*3.);
-          }else{
+          }else if(k<11.5){
             float x=v.x*.5+.5;
             float q=abs(v.y);
             if(k<9.5){
@@ -159,6 +163,30 @@ export class ImpactBatch {
               if(k>10.5){tint=pool;light=frost;}
               strength=(.94*exp(-q*q*7.)+.6*stroke(q-.61,16.))*(.31+.69*x);
             }
+          }else if(k<13.5){
+            // Slow glowing crystal orb: t>=0 hostile coral-violet, t<0 parried gold-cyan!
+            tint=t<0.?mix(honey,pool,.45):mix(coral,violet,.42+.28*sin(uTime*6.+a*2.));
+            light=t<0.?cream:vec3(1.,.93,.88);
+            float core=exp(-r*r*5.5)*1.45;
+            float shell=stroke(r-.66-.04*sin(a*6.+uTime*8.),34.);
+            float halo=exp(-r*2.4)*.55;
+            strength=core+shell+halo+.45*crossLight(v,26.);
+          }else if(k<14.5){
+            // Hazard warning/wave: mist sweep ribbon or shockwave ring in warm coral-gold.
+            tint=mix(coral,honey,.52+.3*sin(uTime*8.+t));
+            light=cream;
+            float q=abs(v.y);
+            float x=v.x*.5+.5;
+            float ribbon=exp(-q*q*5.)*smoothstep(0.,.12,x)*(1.-smoothstep(.88,1.,x));
+            float ring=stroke(r-.76,26.)+stroke(r-.58,42.)*.65;
+            strength=t>10.?ring:ribbon*(1.15+.35*sin(x*26.-uTime*10.));
+          }else{
+            // Phase shield / dodge inspiration / perfect catch halo ring (t<0 indigo shadow, t>=0 golden solar).
+            tint=t<0.?mix(violet,pool,.38):mix(honey,pool,.22);
+            light=t<0.?frost:cream;
+            float hex=cos(6.*a-uTime*3.2);
+            float d=r-.74-.03*hex;
+            strength=stroke(d,44.)*1.15+stroke(d+.12,68.)*.65+.22*exp(-abs(d)*10.);
           }
           vec3 color=mix(tint,light,smoothstep(.27,1.43,strength));
           gl_FragColor=vec4(color,clamp(strength*opacity,0.,.97));

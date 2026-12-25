@@ -204,6 +204,30 @@ try {
   console.log('INFO  crystal_cathedral VR ride', vrCalls * 2, 'draws,', vrTris * 2, 'triangles')
   check('crystal_cathedral VR stereo upper bound', vrCalls * 2, budget.VR_MAX_DRAW_CALLS, 'draw calls')
   check('crystal_cathedral VR stereo upper bound', vrTris * 2, budget.VR_MAX_TRIANGLES)
+
+  // V2 Phase 1 invariants: separate v2 contract, 4-strand hyper-vortex ribbon, dual-phase & tide uniforms, critter shield attribute.
+  const { V2_PHASE1_CONFIG } = await load('types/contracts-v2')
+  assert.equal(V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T1, 4)
+  assert.equal(V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T2, 8)
+  assert.ok(V2_PHASE1_CONFIG.VORTEX_FLIGHT_T1 >= 0.15 && V2_PHASE1_CONFIG.VORTEX_FLIGHT_T1 <= 0.22)
+  assert.ok(V2_PHASE1_CONFIG.VORTEX_FLIGHT_T2 >= 0.15 && V2_PHASE1_CONFIG.VORTEX_FLIGHT_T2 <= 0.22)
+  assert.equal(V2_PHASE1_CONFIG.CHARGE_ARMOR_PIERCE_SECONDS, 0.4)
+  assert.equal(V2_PHASE1_CONFIG.TIDE_WARNING_SECONDS, 3.0)
+  assert.equal(V2_PHASE1_CONFIG.DODGE_INSPIRE_SECONDS, 0.8)
+  let vortexRibbon = null
+  left.tool.traverse((o) => {
+    if (o.isMesh && o.material?.uniforms?.uVortex) vortexRibbon = o
+  })
+  assert.ok(vortexRibbon, 'Hyper-vortex ribbon mesh with uVortex uniform missing')
+  assert.equal(vortexRibbon.material.uniforms.uLinks.value.length, 4, 'Hyper-vortex ribbon must bind 4 link strands')
+  assert.ok(swarm.bats.geometry.getAttribute('aShield'), 'Critter bats must carry aShield instanced attribute')
+  assert.ok(swarm.spiders.geometry.getAttribute('aShield'), 'Critter spiders must carry aShield instanced attribute')
+  let tideRim = null
+  portals.root.traverse((o) => {
+    if (o.isMesh && o.material?.uniforms?.uTideWarn) tideRim = o
+  })
+  assert.ok(tideRim, 'Portal rim must expose uTideWarn breathing uniform')
+  console.log('PASS  V2 Phase 1 invariants (v2 contracts, 4-strand vortex, dual-phase uniforms, critter aShield, tide rim)')
 } finally {
   await server.close()
 }

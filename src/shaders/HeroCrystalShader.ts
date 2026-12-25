@@ -3,24 +3,28 @@ import { clock, output } from './HandcraftedCelRockShader'
 import { GEM_IDS } from '../types/contracts'
 
 export const nodeStates = () => Array.from({ length: 8 }, () => new T.Vector4(0, 0, 1, 0))
+export const nodePhases = () => Array.from({ length: 8 }, () => new T.Vector4(0, 1, 0, 0))
 export const nodeTransform = `
   uniform float uTime;
   attribute float aNodeIndex;
   attribute vec3 aNodeCenter;
   uniform vec4 uNodeState[8];
-  vec3 moveNode(vec3 p,vec4 state){
+  uniform vec4 uNodePhase[8];
+  vec3 moveNode(vec3 p,vec4 state,vec4 phase){
     vec3 shake=vec3(sin(uTime*99.),cos(uTime*83.),0.)*state.y;
     float squash=state.x*(.18*cos((1.-state.x)*8.)+.05);
-    vec3 impact=vec3(1.+squash*.76,1.-squash,1.+squash*.51);
+    float vis=mix(.46,1.,phase.y);
+    float surge=1.+.1*phase.w*step(3.5,phase.x);
+    vec3 impact=vec3(1.+squash*.76,1.-squash,1.+squash*.51)*vis*surge;
     return aNodeCenter+(p-aNodeCenter)*state.z*impact+shake;
   }
 `
 
 // Each stone carries its own local coordinates, including in the batched cave.
-export function HeroCrystalShader(state = nodeStates()) {
+export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
   return new T.ShaderMaterial({
     name: 'HeroCrystalShader',
-    uniforms: { uTime: clock, uNodeState: { value: state } },
+    uniforms: { uTime: clock, uNodeState: { value: state }, uNodePhase: { value: phase } },
     vertexShader: `
       ${nodeTransform}
       attribute vec3 core, edge, axis;
@@ -30,13 +34,16 @@ export function HeroCrystalShader(state = nodeStates()) {
       #endif
       varying vec3 vWorld, N, p, facets;
       varying vec3 vHit;
+      varying vec4 vPhase;
       varying float gem,alpha;
       void main(){
         vec4 state=uNodeState[int(aNodeIndex)];
+        vec4 ph=uNodePhase[int(aNodeIndex)];
         float glow=step(2.,state.w)*(.105+.07*sin(uTime*2.8))+step(1.,mod(state.w,2.))*.36;
         vHit=vec3(state.x,fract(state.w),glow);
+        vPhase=ph;
         mat3 basis=mat3(modelMatrix);
-        vec3 local=moveNode(position,state);
+        vec3 local=moveNode(position,state,ph);
         gem=kind;
         alpha=1.;
         #ifdef USE_INSTANCING
@@ -44,6 +51,7 @@ export function HeroCrystalShader(state = nodeStates()) {
           basis*=mat3(instanceMatrix);
           gem=aLoot.x;
           vHit=vec3(0.,0.,aLoot.y*.35);
+          vPhase=vec4(0.,1.,0.,0.);
           alpha=aLoot.z;
         #endif
         #ifdef BEACON
@@ -72,6 +80,7 @@ export function HeroCrystalShader(state = nodeStates()) {
     fragmentShader: `
       varying vec3 vWorld, N, p, facets;
       varying vec3 vHit;
+      varying vec4 vPhase;
       varying float gem,alpha;
       uniform float uTime;
       float hash(vec2 p){
@@ -136,6 +145,45 @@ export function HeroCrystalShader(state = nodeStates()) {
         }
         vec3 bary=smoothstep(vec3(.0),1.2*fwidth(facets),facets);
         float seam=1.-min(bary.x,min(bary.y,bary.z));
+        // V2 dual-phase visual language:
+        // x: trait (1=day_only, 2=night_only, 3=dual_shell, 4=tide_flash)
+        // y: phaseActive (0=dormant, 1=vulnerable/active)
+        // z: shellIntact (1=frost shell on dual_shell)
+        // w: specialPulse (tide flash or discovered peek secret)
+        float trait=vPhase.x;
+        float isLive=vPhase.y;
+        float shell=vPhase.z;
+        float pulse=vPhase.w;
+        if(trait>.5){
+          if(isLive<.5){
+            // Dormant phase: muted cool stone mist so players clearly see which light phase unlocks it.
+            vec3 dormant=trait<1.5?vec3(.42,.47,.56):trait<2.5?vec3(.35,.43,.58):vec3(.38,.48,.58);
+            col=mix(dormant,col,.28);
+            spark*=.18;
+          }else{
+            if(trait>1.5 && trait<2.5){
+              // Night-only fluorescent vein glow in darkness.
+              float fluor=.5+.5*sin(uTime*3.6+p.y*7.+p.x*5.);
+              col=mix(col,vec3(.44,.94,.96),.24+.22*fres+.14*fluor);
+              spark+=.35*fluor;
+            }else if(trait>3.5){
+              // Tide-flash surge: golden-aqua harmonic radiance.
+              float wave=.5+.5*sin(uTime*6.2+p.y*9.);
+              col=mix(col,mix(vec3(1.,.86,.45),vec3(.45,.96,.95),wave),.28+.24*pulse);
+              spark+=.45*pulse;
+            }
+          }
+          if(shell>.5){
+            // Dual-shell frost crust: pale icy-gold crystalline armor awaiting sunlit melt.
+            float frostBand=smoothstep(-.25,.55,p.y+.18*sin(p.x*11.));
+            vec3 frostCol=isLive>.5?vec3(.96,.94,.82):vec3(.68,.78,.88);
+            col=mix(col,frostCol,.48*frostBand+.24*seam+.18*fres);
+          }
+        }
+        if(pulse>.5 && trait<.5){
+          // Discovered blind-spot peek treasure golden shimmer.
+          col=mix(col,vec3(1.,.9,.56),.18+.22*fres);
+        }
         col=mix(col,vec3(1.,.986,.97),clamp(.42*glint+.38*fres+.15*seam+spark,0.,1.));
         float fissure=1.-smoothstep(.006,.026,abs(p.x+.21*p.y+.078*sin(p.y*13.)+.02*sin(p.y*32.)));
         float crack=vHit.y*(.66*fissure+.36*seam);

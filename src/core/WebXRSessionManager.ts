@@ -1,6 +1,7 @@
 import * as T from 'three'
 import { hands } from '../assets/Equipment'
 import type { XRSessionModeState, IPortalRenderer } from '../types/contracts'
+import type { VirtualBodyInput } from '../types/contracts-v2'
 import { WorldHintAnchor } from './WorldHintAnchor'
 import { FreehandCircleRecognizer } from '../spatial/FreehandCircleRecognizer'
 import { Stroke } from '../spatial/Stroke'
@@ -31,6 +32,7 @@ export class WebXRSessionManager {
   private leftGrip = false
   private pull = false
   private xDown = false
+  private yDown = false
   private badgeSource: XRInputSource | null = null
   private gateSource: XRInputSource | null = null
   private source: XRInputSource | null = null
@@ -45,6 +47,7 @@ export class WebXRSessionManager {
   private worldPos = new T.Vector3()
   private worldQuat = new T.Quaternion()
   private normalForSnap = new T.Vector3()
+  private virtualBody: VirtualBodyInput = { duck: false, hop: false, lean: 0, peek: false }
 
   constructor(
     private renderer: T.WebGLRenderer,
@@ -129,7 +132,9 @@ export class WebXRSessionManager {
     this.badgeSource = null
     this.gateSource = null
     this.guideKey = ''
-    this.leftGrip = this.trigger = this.pull = this.xDown = false
+    this.leftGrip = this.trigger = this.pull = this.xDown = this.yDown = false
+    this.virtualBody.duck = this.virtualBody.hop = this.virtualBody.peek = false
+    this.virtualBody.lean = 0
     this.game?.feedback.setController('left', null)
     this.game?.feedback.setController('right', null)
     this.game?.resetRoom()
@@ -194,8 +199,6 @@ export class WebXRSessionManager {
     }
   }
   private project() {
-    // Project smoothly onto the open-air virtual plane; fall back to fixed reach
-    // if the controller swings nearly parallel to the plane.
     if (
       !this.ray.intersectPlane(this.plane, this.target) ||
       this.target.distanceToSquared(this.viewer) > 25
@@ -292,8 +295,6 @@ export class WebXRSessionManager {
     this.trigger = false
     this.viewer.copy(this.camera.position)
     this.prepareAirPlane()
-    // Keep a secondary 3D hand-tip trace only as a fallback if the player sweeps
-    // their whole arm with a bent wrist while drawing in mid-air.
     this.free.beginStroke(this.ray.at(0.065, this.direct).toArray(this.sample))
     if (this.project()) {
       this.source = source
@@ -345,6 +346,10 @@ export class WebXRSessionManager {
       this.playerRig.position.copy(this.minecart.cartPosition)
       this.playerRig.quaternion.copy(this.minecart.cartQuaternion)
       this.playerRig.updateMatrixWorld(true)
+    } else {
+      // Keep MR passthrough rig strictly anchored to physical room coordinates even in Seated Mode
+      // (BodyMotionDetector processes seated virtual Duck/Hop/Lean cleanly without inducing world-swim).
+      this.playerRig.position.setScalar(0)
     }
     this.updateSpatialGuide()
     if (this.camera.position.y > 0.1) this.tag.update(this.camera.position, this.camera.quaternion, dt)
@@ -355,6 +360,9 @@ export class WebXRSessionManager {
     let grab = false,
       swing = false,
       reel = false
+    this.virtualBody.duck = this.virtualBody.hop = this.virtualBody.peek = false
+    this.virtualBody.lean = 0
+    const seated = !!this.game?.seatedMode
     for (let i = 0; i < inputs.length; i++) {
       const input = inputs[i]!
       if (input.handedness === 'none') continue
@@ -363,6 +371,7 @@ export class WebXRSessionManager {
       if (!pose) continue
       this.game?.feedback.setController(input.handedness, input.gamepad ?? null)
       const buttons = input.gamepad?.buttons
+      const axes = input.gamepad?.axes
       hand.root.visible = true
       hand.root.position.copy(pose.transform.position)
       hand.root.quaternion.copy(pose.transform.orientation)
@@ -374,6 +383,12 @@ export class WebXRSessionManager {
           else this.stroke.toggle()
         }
         this.xDown = x
+        // Left Y button toggles Comfort / Seated Mode anytime in VR!
+        const yBtn = buttons?.[5]?.pressed ?? false
+        if (yBtn && !this.yDown && !inCathedral) {
+          this.game?.toggleSeatedMode()
+        }
+        this.yDown = yBtn
         grab = this.leftGrip || !!buttons?.[1]?.pressed
         reel = this.pull || !!buttons?.[0]?.pressed
         if (this.aim(frame, input, space)) {
@@ -383,12 +398,21 @@ export class WebXRSessionManager {
       } else {
         const drawing = this.source === input
         swing = !drawing && !this.badgeSource && !this.gateSource && (this.trigger || !!buttons?.[0]?.pressed)
+        if (seated && !drawing && !inCathedral) {
+          // Quest 3S Seated Mode: Right B / stick down = Duck; Right A / stick up = Hop; stick X = Lean Dodge!
+          const aBtn = buttons?.[4]?.pressed ?? false
+          const bBtn = buttons?.[5]?.pressed ?? false
+          const stickX = axes?.[2] ?? 0
+          const stickY = axes?.[3] ?? 0
+          this.virtualBody.duck = bBtn || stickY > 0.62
+          this.virtualBody.hop = aBtn || stickY < -0.62
+          this.virtualBody.lean = stickX < -0.58 ? -1 : stickX > 0.58 ? 1 : 0
+        }
         const morph = hand.mitt.morphTargetInfluences!
         morph[1] = T.MathUtils.damp(morph[1]!, drawing ? 1 : 0, 16, dt)
         hand.tool.visible = morph[1]! < 0.45
         if (this.aim(frame, input, space)) {
           tracked = true
-          // The tip, grip and pointer all use the same forward ray.
           hand.root.quaternion.copy(this.q)
           hand.mitt.quaternion.setFromAxisAngle(this.indexAxis, -Math.PI * 0.5 * morph[1]!)
           this.rightRay.copy(this.ray)
@@ -416,7 +440,7 @@ export class WebXRSessionManager {
       this.stroke.cancel()
     }
     if (!leftTracked) {
-      this.leftGrip = this.pull = this.xDown = false
+      this.leftGrip = this.pull = this.xDown = this.yDown = false
       this.game?.feedback.setController('left', null)
     }
     if (this.minecart?.active) {
@@ -447,7 +471,7 @@ export class WebXRSessionManager {
       undefined,
       this.camera,
       0,
-      true,
+      this.virtualBody,
     )
     if (tracked && !this.source && this.game && (this.game.mine.right >= 0 || swing))
       this.stroke.cursor.visible = false

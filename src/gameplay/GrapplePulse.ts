@@ -1,10 +1,13 @@
 import * as T from 'three'
 import { GEM_IDS, type GemId, type ToolTier } from '../types/contracts'
+import { V2_PHASE1_CONFIG } from '../types/contracts-v2'
 
 export const AIM_COSINE = Math.cos((24 * Math.PI) / 180)
 export const CRITTER_AIM_COSINE = Math.cos((16 * Math.PI) / 180)
 export const FLOOR_LIMIT = 0.16
 export const LOOT_CAPACITY = 64
+export const MAX_VORTEX_LANES = V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T2
+
 export class LooseGem {
   active = false
   inShaft = false
@@ -33,9 +36,10 @@ export function insideCone(ray: T.Ray, point: T.Vector3, cosine = AIM_COSINE) {
   const forward = x * ray.direction.x + y * ray.direction.y + z * ray.direction.z
   return forward > 0 && forward * forward + 1e-12 >= (x * x + y * y + z * z) * cosine * cosine
 }
+
 export class GrapplePulse {
   readonly loot = Array.from({ length: LOOT_CAPACITY }, () => new LooseGem())
-  readonly links: (LooseGem | null)[] = [null, null, null]
+  readonly links: (LooseGem | null)[] = Array.from({ length: MAX_VORTEX_LANES }, () => null)
   private side = new T.Vector3()
   private up = new T.Vector3()
   private offset = new T.Vector3()
@@ -54,8 +58,9 @@ export class GrapplePulse {
     this.target = null
     this.activeCount = this.pulling = this.chain = this.idle = 0
   }
+
   release() {
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < MAX_VORTEX_LANES; i++) {
       const g = this.links[i]
       if (!g) continue
       g.lane = -1
@@ -65,6 +70,7 @@ export class GrapplePulse {
     }
     this.pulling = 0
   }
+
   // If the opening changes, any remaining deep drops finish rising. They
   // cannot be stranded below a floor that is no longer transparent.
   surfaceDrops() {
@@ -76,9 +82,11 @@ export class GrapplePulse {
       g.position.y = Math.max(g.position.y, FLOOR_LIMIT)
     }
   }
+
   get available() {
     return LOOT_CAPACITY - this.activeCount
   }
+
   // The first half of the trajectory passes through the aperture. The second
   // half fans out in front of it. All loot lives in the foreground scene.
   scatter(
@@ -114,7 +122,7 @@ export class GrapplePulse {
       g.lane = -1
       g.phase = angle
       g.size = 0.092 + 0.018 * Math.sin(i * 17 + 0.18)
-      g.flight = room ? 0.36 + 0.024 * added : 0.52 + 0.045 * added
+      g.flight = room ? 0.34 + 0.022 * added : 0.46 + 0.04 * added
       g.start.copy(from)
       g.position.copy(from)
       if (!shaft) g.position.y = Math.max(FLOOR_LIMIT, g.position.y)
@@ -130,7 +138,7 @@ export class GrapplePulse {
         .addScaledVector(this.side, Math.cos(angle) * spread)
         .addScaledVector(this.up, 0.075 + Math.sin(angle) * spread * 0.76)
       if (shaft) {
-        g.flight = 0.92 + added * 0.09
+        g.flight = 0.86 + added * 0.08
         g.gate.addScaledVector(normal, -0.3 * radius)
         g.home
           .copy(center)
@@ -147,12 +155,13 @@ export class GrapplePulse {
     }
     return added
   }
+
   aim(ray: T.Ray) {
     let result: LooseGem | null = null,
       best = -Infinity
     for (let i = 0; i < this.loot.length; i++) {
       const g = this.loot[i]!
-      if (!g.active || g.lane !== -1 || g.age < g.flight * 0.14) continue
+      if (!g.active || g.lane !== -1 || g.age < g.flight * 0.12) continue
       this.offset.subVectors(g.position, ray.origin)
       const distSq = this.offset.lengthSq()
       if (distSq < 1e-8) {
@@ -162,12 +171,12 @@ export class GrapplePulse {
       const dist = Math.sqrt(distSq)
       const forward = this.offset.dot(ray.direction)
       const inCone = forward > 0 && forward >= dist * AIM_COSINE
-      // Generous magnetic aura near the beam cylinder or right beside the hand.
+      // Generous starlight vortex suction cone + near-hand magnetic aura.
       const perpSq = Math.max(0, distSq - forward * forward)
-      const nearBeam = forward > -0.15 && forward < 4.8 && perpSq <= 0.42 * 0.42
-      const nearHand = distSq <= 0.65 * 0.65
+      const nearBeam = forward > -0.15 && forward < 5.6 && perpSq <= 0.56 * 0.56
+      const nearHand = distSq <= 0.82 * 0.82
       if (!inCone && !nearBeam && !nearHand) continue
-      const score = forward / dist - 0.002 * dist + (nearHand ? 0.3 : 0)
+      const score = forward / dist - 0.002 * dist + (nearHand ? 0.32 : 0)
       if (score > best) {
         best = score
         result = g
@@ -175,6 +184,7 @@ export class GrapplePulse {
     }
     return result
   }
+
   update(
     dt: number,
     ray: T.Ray | null,
@@ -183,16 +193,22 @@ export class GrapplePulse {
     tier: ToolTier,
     other: T.Ray | null = null,
   ) {
+    const limit = tier === 1 ? V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T1 : V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T2
+    const duration = tier === 2 ? V2_PHASE1_CONFIG.VORTEX_FLIGHT_T2 : V2_PHASE1_CONFIG.VORTEX_FLIGHT_T1
+
     if (held && ray) {
-      for (let i = 0; i < (tier === 1 ? 1 : 3); i++) {
+      let grabbed = 0
+      for (let i = 0; i < limit; i++) {
         if (this.links[i]) continue
         const g = this.aim(ray)
         if (!g) break
         g.lane = i
-        g.pull = -i * 0.042
+        // Micro-stagger launches so rapid 4/8-gem bursts stream in as musical pearls.
+        g.pull = -grabbed * 0.014
         g.from.copy(g.position)
         this.links[i] = g
         this.pulling++
+        grabbed++
       }
     }
     const l = ray ? this.aim(ray) : null,
@@ -207,13 +223,18 @@ export class GrapplePulse {
       g.highlight = T.MathUtils.damp(g.highlight, g === l || g === r || g.lane >= 0 ? 1 : 0, 14, dt)
       if (g.lane >= 0) {
         g.pull += dt
-        const duration = tier === 2 ? 0.27 : 0.36
         const t = T.MathUtils.clamp(g.pull / duration, 0, 1)
-        // Accelerating magnetic whip curve: smooth launch, snappy arrival into palm.
-        const p = t * t * (2.25 - 1.25 * t)
+        // Hyper-speed magnetic vortex whip with near-hand secondary acceleration surge!
+        const p =
+          t < 0.52
+            ? 0.38 * (t / 0.52) * (t / 0.52)
+            : 0.38 + 0.62 * Math.pow((t - 0.52) / 0.48, 1.38)
         g.position.lerpVectors(g.from, hand, p)
-        g.position.y += Math.sin(Math.PI * t) * (0.1 + 0.035 * g.lane)
-        g.position.x += Math.sin(Math.PI * t) * 0.048 * (g.lane - 1)
+        // Narrowing spiral funnel into the left palm.
+        const swirlRadius = (1 - p) * Math.sin(Math.PI * t) * (0.075 + 0.016 * (g.lane % 4))
+        const swirlAngle = g.lane * 1.5708 + t * 9.2
+        g.position.y += Math.sin(swirlAngle) * swirlRadius + Math.sin(Math.PI * t) * 0.055
+        g.position.x += Math.cos(swirlAngle) * swirlRadius
         if (t >= 1) {
           this.links[g.lane] = null
           g.active = false
@@ -236,19 +257,18 @@ export class GrapplePulse {
           g.position.y += 0.16 * 4 * q * (1 - q)
         }
       } else {
-        // Ambient magnetic pull: gems inside the wider field visibly lean and
-        // drift toward the extended beam so the player feels strong magnetism.
+        // Strong vortex funnel suction pulls nearby loose gems rapidly toward the beam axis!
         if (held && ray) {
           this.offset.subVectors(g.home, ray.origin)
           const along = this.offset.dot(ray.direction)
-          if (along > 0 && along < 5.2) {
-            ray.at(Math.max(0.25, along * 0.85), this.beamPoint)
+          if (along > 0 && along < 6.0) {
+            ray.at(Math.max(0.22, along * 0.8), this.beamPoint)
             const lateral = this.beamPoint.distanceTo(g.home)
-            if (lateral < 1.35) {
-              const pullRate = Math.min(1, dt * (2.2 - lateral * 1.15))
-              g.home.lerp(hand, pullRate * 0.48)
-              g.home.lerp(this.beamPoint, pullRate * 0.42)
-              g.highlight = Math.max(g.highlight, 0.55)
+            if (lateral < 1.65) {
+              const pullRate = Math.min(1, dt * (3.8 - lateral * 1.65))
+              g.home.lerp(hand, pullRate * 0.55)
+              g.home.lerp(this.beamPoint, pullRate * 0.5)
+              g.highlight = Math.max(g.highlight, 0.65)
             }
           }
         }

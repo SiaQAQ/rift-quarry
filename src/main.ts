@@ -23,7 +23,8 @@ const desktopCamera = new T.PerspectiveCamera(56, 1, 0.025, 95)
 let portals: StencilPortalRenderer | undefined,
   stroke: Stroke | undefined,
   sim: DesktopSimulator | undefined,
-  minecart: MinecartAdventure | undefined
+  minecart: MinecartAdventure | undefined,
+  gameRef: QuarryPlay | undefined
 let showcase: AssetShowcase | undefined, xr: WebXRSessionManager | undefined
 function refresh() {
   const vision = document.querySelector<HTMLButtonElement>('#views [aria-pressed=true]')?.value
@@ -38,7 +39,7 @@ function refresh() {
   const showTable = desk && !fallback,
     showFloor = floor && !fallback,
     showSky = sky && !fallback
-  const day = stroke?.theme === 'sunlit_canyon'
+  const day = gameRef ? gameRef.lightPhase === 'day' : stroke?.theme === 'sunlit_canyon'
   const inCathedral = !!minecart?.inCathedral
   document.body.classList.toggle('cathedral', inCathedral)
   document.body.classList.toggle('opened', inCathedral || inView || (!floor && !sky && !!portals?.getDeskBeacon()))
@@ -51,26 +52,30 @@ function refresh() {
         ? '在桌上画个圈 · 召唤星阵罗盘'
         : '随手画一个圈 · 开启晨曦矿洞'
   document.querySelector('#intro p')!.textContent = desk
-    ? '按住鼠标左键拖圈（不必很圆），召唤主晶进度罗盘与换景徽记'
+    ? '按住鼠标左键拖圈（不必很圆），召唤主晶进度罗盘与开灯/关灯徽记'
     : floor
-      ? '按住鼠标左键拖圈，开采【极光海绿晶】将工具升级至二阶'
+      ? '按住鼠标左键拖圈，在定时明暗潮汐中采【极光海绿晶】升二阶工具'
       : sky
-        ? '按住鼠标左键拖圈，击落飞入房间的晶怪获取【午夜星蓝宝】'
-        : '按住鼠标左键拖出一个大致的圈即可破壁开洞，开采【星云紫晶】'
+        ? '按住鼠标左键拖圈，切相破盾并甩锤弹反晶球获取【午夜星蓝宝】'
+        : '按住鼠标左键拖出一个大致的圈即可破壁开洞，轻甩飞锤开采【星云紫晶】'
   document.body.dataset.view = vision
   document.querySelector('#chinese')!.textContent = inCathedral
     ? '晶窟大圣殿'
     : grand
       ? '终极星门'
       : showFloor
-        ? '雾霭深井'
+        ? day
+          ? '雾霭深井 · 开灯'
+          : '雾霭深井 · 关灯'
         : showSky
-          ? '午夜星穹'
+          ? day
+            ? '午夜星穹 · 开灯'
+            : '午夜星穹 · 关灯'
           : showTable
             ? '星阵展台'
             : day
-              ? '晨曦明窟'
-              : '幽蓝矿道'
+              ? '晨曦明窟 · 开灯'
+              : '幽蓝矿道 · 关灯'
   document.querySelector('#english')!.textContent = inCathedral
     ? '矿车过山车  /  CATHEDRAL'
     : grand
@@ -82,8 +87,8 @@ function refresh() {
           : showTable
             ? '桌面  /  EXHIBITION'
             : day
-              ? '墙面  /  SUNLIT'
-              : '墙面  /  TWILIGHT'
+              ? '日光相  /  SUNLIT'
+              : '荧光夜相  /  TWILIGHT'
 }
 
 if (new URLSearchParams(location.search).get('showcase') === '1') {
@@ -91,6 +96,7 @@ if (new URLSearchParams(location.search).get('showcase') === '1') {
 } else {
   portals = new StencilPortalRenderer(scene)
   const game = new QuarryPlay(scene, portals)
+  gameRef = game
   minecart = new MinecartAdventure(scene, game)
   minecart.onSwapScene = (inCathedral) => {
     sim?.setCathedralMode(inCathedral)
@@ -116,6 +122,15 @@ if (new URLSearchParams(location.search).get('showcase') === '1') {
     game.resetProgress()
     if (stroke) stroke.guide.visible = !portals?.getActiveCavePortal()
     refresh()
+  }
+  const seatedBtn = document.querySelector<HTMLButtonElement>('#seated-toggle')
+  if (seatedBtn) {
+    seatedBtn.onclick = () => {
+      seatedBtn.blur()
+      unlock()
+      game.toggleSeatedMode()
+      refresh()
+    }
   }
   document.querySelector<HTMLButtonElement>('#enter')!.onclick = () => {
     unlock()

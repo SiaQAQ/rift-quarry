@@ -1,12 +1,16 @@
 import * as T from 'three'
 import { critters } from '../assets/Critters'
 import { type CritterState, type GemId, type ToolTier } from '../types/contracts'
+import type { CritterShieldKind, LightPhase } from '../types/contracts-v2'
 import { CRITTER_AIM_COSINE, insideCone, type GrapplePulse } from './GrapplePulse'
 import { Ink, type ImpactBatch } from './ImpactBatch'
 
 export const BAT_COUNT = 2,
   SPIDER_COUNT = 2
 export const PULSE_GAP = [0, 0.365, 0.216] as const
+export const ORB_SPEED = 1.38
+export const PARRIED_ORB_SPEED = 4.8
+
 class Creature implements CritterState {
   readonly id: string
   readonly kind: CritterState['kind']
@@ -19,6 +23,10 @@ class Creature implements CritterState {
   flash = 0
   age = 0
   size = 0
+  shield: CritterShieldKind = 'none'
+  shieldBroken = false
+  orbCooldown = 4
+  orbWindup = 0
   get bat() {
     return this.kind === 'crystal_bat'
   }
@@ -27,6 +35,7 @@ class Creature implements CritterState {
     this.id = this.kind + '-' + index
   }
 }
+
 class Shot {
   target: Creature | null = null
   readonly from = new T.Vector3()
@@ -37,6 +46,18 @@ class Shot {
   hit = false
 }
 
+export class EnergyOrb {
+  active = false
+  parried = false
+  source: Creature | null = null
+  readonly position = new T.Vector3()
+  readonly origin = new T.Vector3()
+  readonly target = new T.Vector3()
+  readonly velocity = new T.Vector3()
+  age = 0
+  travelDist = 1
+}
+
 // All creatures live in the room. One preallocated instance stream per kind,
 // independent of the clipped aperture and the number still alive.
 export class CritterSwarm {
@@ -45,6 +66,8 @@ export class CritterSwarm {
   readonly spiders = critters('crystal_spider', SPIDER_COUNT)
   readonly stock = Array.from({ length: BAT_COUNT + SPIDER_COUNT }, (_, i) => new Creature(i))
   readonly shots = Array.from({ length: 4 }, () => new Shot())
+  readonly orbs = Array.from({ length: 4 }, () => new EnergyOrb())
+  lightPhase: LightPhase = 'night'
   private pivot = new T.Object3D()
   private anchor = new T.Vector3()
   private normal = new T.Vector3()
@@ -63,18 +86,39 @@ export class CritterSwarm {
   focus: Creature | null = null
   onShoot: ((tier: ToolTier) => void) | null = null
   onHit: ((critter: CritterState, step: number, at: T.Vector3) => void) | null = null
+  onShieldBounce: ((critter: CritterState, shield: CritterShieldKind) => void) | null = null
+  onOrbParried: ((at: T.Vector3) => void) | null = null
+  onOrbDodged: (() => void) | null = null
+  onOrbHitPlayer: (() => void) | null = null
+
   constructor() {
     this.root.add(this.bats, this.spiders)
     this.root.renderOrder = 3
     this.root.visible = false
   }
+
   clear() {
     this.root.visible = false
     this.focus = null
     this.count = this.cooldown = this.combo = this.busy = 0
     for (let i = 0; i < this.stock.length; i++) this.stock[i]!.alive = false
     for (let i = 0; i < this.shots.length; i++) this.shots[i]!.target = null
+    for (let i = 0; i < this.orbs.length; i++) {
+      this.orbs[i]!.active = false
+      this.orbs[i]!.source = null
+    }
   }
+
+  setLightPhase(phase: LightPhase) {
+    this.lightPhase = phase
+  }
+
+  isShieldActive(c: Creature): boolean {
+    if (c.shieldBroken || c.shield === 'none') return false
+    if (c.shield === 'shadow_shield') return this.lightPhase === 'night'
+    return this.lightPhase === 'day'
+  }
+
   deploy(eye: T.Vector3, center: T.Vector3, normal: T.Vector3, radius: number) {
     this.clear()
     this.root.visible = true
@@ -93,10 +137,14 @@ export class CritterSwarm {
     this.count = this.stock.length
     for (let i = 0; i < this.count; i++) {
       const c = this.stock[i]!
-      c.flash = c.size = 0
+      c.flash = c.size = c.orbWindup = 0
       c.alive = true
       c.age = -0.18 * i
       c.hp = c.bat ? 2 : 3
+      // Index 1 Bat carries Shadow Shield (break with Day ☀); Index 3 Spider carries Flare Shell (expose in Night 🌙).
+      c.shield = i === 1 ? 'shadow_shield' : i === 3 ? 'flare_shell' : 'none'
+      c.shieldBroken = false
+      c.orbCooldown = 3.2 + i * 1.45
       c.origin
         .copy(center)
         .addScaledVector(this.right, (i % 2 ? 0.24 : -0.24) * radius)
@@ -105,6 +153,7 @@ export class CritterSwarm {
     }
     this.bats.count = this.spiders.count = 0
   }
+
   aim(ray: T.Ray, limit = -1) {
     let target: Creature | null = null,
       best = limit
@@ -119,6 +168,79 @@ export class CritterSwarm {
     }
     return target
   }
+
+  /** 查找准星前方的可弹反晶怪能量球 */
+  findParryableOrb(ray: T.Ray): EnergyOrb | null {
+    let best: EnergyOrb | null = null
+    let bestScore = 0.72
+    for (let i = 0; i < this.orbs.length; i++) {
+      const o = this.orbs[i]!
+      if (!o.active || o.parried) continue
+      this.temp.subVectors(o.position, ray.origin)
+      const dist = this.temp.length()
+      if (dist < 0.08 || dist > 4.2) continue
+      const align = this.temp.dot(ray.direction) / dist
+      if (align > bestScore || (dist < 1.15 && align > 0.55)) {
+        bestScore = align
+        best = o
+      }
+    }
+    return best
+  }
+
+  /** 用甩出的飞锤弹反晶怪能量球，原路高速轰回晶怪并破盾！ */
+  parryOrb(orb: EnergyOrb): boolean {
+    if (!orb.active || orb.parried) return false
+    orb.parried = true
+    orb.age = 0
+    orb.origin.copy(orb.position)
+    if (orb.source && orb.source.alive) {
+      orb.target.copy(orb.source.world)
+    } else {
+      orb.target.copy(orb.position).addScaledVector(orb.velocity, -2.5)
+    }
+    orb.velocity.subVectors(orb.target, orb.position)
+    if (orb.velocity.lengthSq() < 1e-6) orb.velocity.set(0, 0, -1)
+    orb.velocity.normalize().multiplyScalar(PARRIED_ORB_SPEED)
+    this.onOrbParried?.(orb.position)
+    return true
+  }
+
+  /** 允许右手飞锤直接击打晶怪（蓄力/暴击可强行破除明暗护盾） */
+  hitCritterDirect(c: Creature, g: GrapplePulse, damage: number, armorPierce: boolean) {
+    if (!c.alive) return false
+    if (this.isShieldActive(c)) {
+      if (!armorPierce) {
+        c.flash = 0.55
+        this.onShieldBounce?.(c, c.shield)
+        return false
+      }
+      c.shieldBroken = true
+    }
+    this.applyDamage(c, g, damage)
+    return true
+  }
+
+  /** 主动生成一颗晶怪慢速发光晶球（也用于测试） */
+  spawnOrb(c: Creature, targetEye: T.Vector3) {
+    for (let i = 0; i < this.orbs.length; i++) {
+      const o = this.orbs[i]!
+      if (o.active) continue
+      o.active = true
+      o.parried = false
+      o.source = c
+      o.age = 0
+      o.origin.copy(c.world)
+      o.position.copy(c.world)
+      o.target.copy(targetEye)
+      o.velocity.subVectors(targetEye, c.world)
+      o.travelDist = Math.max(0.4, o.velocity.length())
+      o.velocity.normalize().multiplyScalar(ORB_SPEED)
+      return o
+    }
+    return null
+  }
+
   private motion(dt: number, c: Creature, index: number) {
     c.age += dt
     c.flash = Math.max(0, c.flash - dt * 3.97)
@@ -128,10 +250,7 @@ export class CritterSwarm {
     const enter = T.MathUtils.smoothstep(t, 0, c.bat ? 1.54 : 1.04)
     const spread = T.MathUtils.clamp(this.radius, 0.52, 1.05)
     if (c.bat) {
-      // A sloping approach, then a small oval in front of the player.
       this.center.copy(this.eye)
-      // A low or oblique mid-air dome leaves less vertical room. Move
-      // forward instead of sending the bat back through the opening.
       const rise = 0.787 + 0.092 * Math.sin(t * 1.23 + s) + 0.038 * s
       const excess = Math.max(0, this.eye.y + rise - (this.anchor.y - 0.16))
       this.center.addScaledVector(this.front, 0.232 + 0.092 * Math.sin(t * 0.92 + s) + 0.038 * s + excess)
@@ -151,8 +270,6 @@ export class CritterSwarm {
     const distance = this.facing.length()
     this.facing.normalize()
     c.world.addScaledVector(this.facing, Math.max(0, 0.71 - distance) + 0.135 * c.flash)
-    // Resolve the clearance against the fitted plane after recoil. For
-    // nearly overhead openings, slide tangentially to preserve face space.
     const inset = T.MathUtils.lerp(-0.18 * this.radius, c.bat ? 0.13 : 0.041, enter)
     const gap = this.temp.subVectors(c.world, this.anchor).dot(this.normal)
     if (gap < inset) c.world.addScaledVector(this.normal, inset - gap)
@@ -169,15 +286,32 @@ export class CritterSwarm {
     c.world.toArray(c.position)
     c.size =
       (c.bat ? 0.13 : 0.142) * T.MathUtils.clamp(distance, 0.81, 1.38) * T.MathUtils.smoothstep(t, 0.0, 0.52)
+
+    // Periodically telegraph and spit slow glowing crystal orbs once fully entered!
+    if (enter >= 0.99) {
+      c.orbCooldown -= dt
+      if (c.orbCooldown <= 0.9 && c.orbCooldown > 0) {
+        c.orbWindup = 1 - c.orbCooldown / 0.9
+      } else if (c.orbCooldown <= 0) {
+        c.orbWindup = 0
+        c.orbCooldown = 4.6 + (index % 2) * 1.1
+        this.spawnOrb(c, this.eye)
+      }
+    }
+
     const mesh = c.bat ? this.bats : this.spiders
+    const slot = mesh.count
     this.pivot.position.copy(c.world)
     this.pivot.lookAt(this.eye)
     this.pivot.rotateZ(s * 0.16 * Math.sin(t * 2.39) + (c.bat ? 0.0 : -0.1))
     this.pivot.scale.setScalar(c.size * (1 - 0.18 * c.flash))
-    mesh.geometry.attributes.aMood!.setXYZ(mesh.count, c.flash, c === this.focus ? 1 : 0, index * 2.4)
+    mesh.geometry.attributes.aMood!.setXYZ(slot, c.flash, c === this.focus ? 1 : 0, index * 2.4)
+    const shieldCode = c.shield === 'shadow_shield' ? 1 : c.shield === 'flare_shell' ? -1 : 0
+    mesh.geometry.attributes.aShield!.setXY(slot, shieldCode, this.isShieldActive(c) ? 1 : 0)
     this.pivot.updateMatrix()
     mesh.setMatrixAt(mesh.count++, this.pivot.matrix)
   }
+
   private fire(c: Creature, muzzle: T.Vector3, tier: ToolTier) {
     for (let i = 0; i < this.shots.length; i++) {
       const bolt = this.shots[i]!
@@ -194,16 +328,16 @@ export class CritterSwarm {
       break
     }
   }
-  private impact(c: Creature, g: GrapplePulse) {
-    if (!c.alive || (c.hp === 1 && g.available < 5)) return
-    c.hp--
+
+  private applyDamage(c: Creature, g: GrapplePulse, amount: number) {
+    if (!c.alive || (c.hp <= amount && g.available < 5)) return
+    c.hp = Math.max(0, c.hp - amount)
     c.flash = 1
     if (c.hp === 0) {
       c.alive = false
       this.busy = 0.19
       this.count--
-      this.focus = null
-      // Fan out across the room, keeping the gems away from the face.
+      if (this.focus === c) this.focus = null
       this.facing.subVectors(this.eye, c.world).normalize()
       this.center.copy(c.world).addScaledVector(this.facing, -0.334)
       g.scatter(c.rewardGem, c.world, this.center, this.facing, 0.53, 2, false, this.anchor.y)
@@ -220,6 +354,54 @@ export class CritterSwarm {
     }
     this.onHit?.(c, this.combo++ % 5, c.world)
   }
+
+  private impact(c: Creature, g: GrapplePulse) {
+    if (!c.alive) return
+    if (this.isShieldActive(c)) {
+      c.flash = 0.5
+      this.onShieldBounce?.(c, c.shield)
+      return
+    }
+    this.applyDamage(c, g, 1)
+  }
+
+  private updateOrbs(dt: number, g: GrapplePulse, leanDir: -1 | 0 | 1) {
+    for (let i = 0; i < this.orbs.length; i++) {
+      const o = this.orbs[i]!
+      if (!o.active) continue
+      o.age += dt
+      o.position.addScaledVector(o.velocity, dt)
+      if (o.parried) {
+        const src = o.source
+        if (src && src.alive) {
+          o.velocity.subVectors(src.world, o.position).normalize().multiplyScalar(PARRIED_ORB_SPEED)
+          if (o.position.distanceToSquared(src.world) <= 0.24 * 0.24 || o.age > 1.2) {
+            src.shieldBroken = true
+            this.applyDamage(src, g, 4)
+            o.active = false
+            o.source = null
+          }
+        } else if (o.age > 0.65) {
+          o.active = false
+          o.source = null
+        }
+        continue
+      }
+      // Hostile slow glowing crystal orb approaching the player.
+      const traveled = o.position.distanceTo(o.origin)
+      if (traveled >= o.travelDist - 0.14 || o.age > 4.5) {
+        const lateralMiss = o.position.distanceTo(this.eye)
+        o.active = false
+        o.source = null
+        if (leanDir !== 0 || lateralMiss >= 0.24) {
+          this.onOrbDodged?.()
+        } else {
+          this.onOrbHitPlayer?.()
+        }
+      }
+    }
+  }
+
   update(
     dt: number,
     eye: T.Vector3 | null,
@@ -228,6 +410,7 @@ export class CritterSwarm {
     tier: ToolTier,
     muzzle: T.Vector3,
     g: GrapplePulse,
+    leanDir: -1 | 0 | 1 = 0,
   ) {
     if (!this.root.visible) return
     if (eye) this.eye.copy(eye)
@@ -241,10 +424,12 @@ export class CritterSwarm {
     this.bats.instanceMatrix.needsUpdate = this.spiders.instanceMatrix.needsUpdate = true
     this.bats.geometry.attributes.aMood!.needsUpdate =
       this.spiders.geometry.attributes.aMood!.needsUpdate = true
+    this.bats.geometry.attributes.aShield!.needsUpdate =
+      this.spiders.geometry.attributes.aShield!.needsUpdate = true
     this.bats.visible = this.bats.count > 0
     this.spiders.visible = this.spiders.count > 0
-    // Compare angular errors, so a gem directly under the reticle always wins
-    // over a creature near the outside of the same twelve-degree cone.
+    this.updateOrbs(dt, g, leanDir)
+
     const gem = ray ? g.aim(ray) : null
     const score =
       gem && ray ? this.temp.subVectors(gem.position, ray.origin).normalize().dot(ray.direction) : -1
@@ -269,10 +454,38 @@ export class CritterSwarm {
       }
     }
   }
+
   draw(fx: ImpactBatch, time: number) {
     if (!this.root.visible) return
-    if (this.focus)
+    if (this.focus) {
       fx.add(Ink.critter, this.focus.world, this.focus.size * (this.focus.bat ? 1.43 : 1.22), 1, time, 0.017)
+      if (this.isShieldActive(this.focus)) {
+        fx.add(
+          Ink.shield,
+          this.focus.world,
+          this.focus.size * 1.75,
+          0.92,
+          this.focus.shield === 'shadow_shield' ? -1 : 1,
+          0.02,
+        )
+      }
+    }
+    for (let i = 0; i < this.stock.length; i++) {
+      const c = this.stock[i]!
+      if (!c.alive) continue
+      if (c.orbWindup > 0.05) {
+        fx.add(Ink.orb, c.world, 0.05 + 0.06 * c.orbWindup, 0.72 * c.orbWindup, time, 0.01)
+      }
+    }
+    for (let i = 0; i < this.orbs.length; i++) {
+      const o = this.orbs[i]!
+      if (!o.active) continue
+      const phase = o.parried ? -1 : time
+      fx.add(Ink.orb, o.position, o.parried ? 0.13 : 0.105, 0.96, phase, 0.016)
+      if (o.parried) {
+        fx.add(Ink.comet, o.origin, 0.025, 0.85, time, 0.004, 1, o.position)
+      }
+    }
     for (let i = 0; i < this.shots.length; i++) {
       const b = this.shots[i]!
       if (!b.target) continue

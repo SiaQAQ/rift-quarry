@@ -1,5 +1,6 @@
 import * as T from 'three'
 import type { BiomeId, IPortalRenderer, PortalDescriptor, SurfaceKind } from '../types/contracts'
+import type { LightPhase } from '../types/contracts-v2'
 import { cavern } from '../assets/Cavern'
 import { DeskBeacon } from '../assets/DeskBeacon'
 import { classify } from './FreehandCircleRecognizer'
@@ -20,6 +21,7 @@ export class StencilPortalRenderer implements IPortalRenderer {
   private lastWall: Active | null = null
   private width = { value: 0.08 }
   private ice = { value: 0 }
+  private tideWarn = { value: 0 }
   private portal: Active | null = null
   private desk: Active | null = null
   readonly beacon = new DeskBeacon()
@@ -37,7 +39,7 @@ export class StencilPortalRenderer implements IPortalRenderer {
       portalMask(this.width),
       this.day,
       this.night,
-      PortalStencilRimShader(this.width, this.ice, this.grand),
+      PortalStencilRimShader(this.width, this.ice, this.grand, this.tideWarn),
       this.shaft,
       this.dome,
     )
@@ -74,6 +76,18 @@ export class StencilPortalRenderer implements IPortalRenderer {
     this.ready = ready
     if (this.lastWall) this.lastWall.isGrandStarGate = ready
     if (this.portal && this.portal.surfaceKind === 'wall') this.portal.isGrandStarGate = ready
+  }
+  setTideWarning(value: number) {
+    this.tideWarn.value = T.MathUtils.clamp(value, 0, 1)
+  }
+  setLightPhase(phase: LightPhase) {
+    const night = phase === 'night'
+    if (this.portal?.surfaceKind === 'wall') {
+      this.setActiveBiome(night ? 'twilight_mine' : 'sunlit_canyon')
+      return
+    }
+    this.ice.value = night ? 1 : 0
+    this.active.setLightPhase(phase)
   }
   wallInView(eye: T.Vector3, view: T.Vector3) {
     return (
@@ -115,6 +129,7 @@ export class StencilPortalRenderer implements IPortalRenderer {
     this.night.visible = this.active === this.night
     this.shaft.visible = this.active === this.shaft
     this.dome.visible = this.active === this.dome
+    this.active.setLightPhase(id === 'twilight_mine' || id === 'starlight_dome' ? 'night' : 'day')
     if (this.portal) this.portal.biome = id
   }
   getActiveCavePortal() {
@@ -129,6 +144,7 @@ export class StencilPortalRenderer implements IPortalRenderer {
       this.beacon.root.visible = false
     } else if (this.portal?.surfaceKind === kind) {
       this.portal = this.lastWall = null
+      this.tideWarn.value = 0
       this.root.visible = false
     }
   }

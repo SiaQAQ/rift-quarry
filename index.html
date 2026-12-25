@@ -51,7 +51,12 @@
       </div>
       <p id="guide" role="status"></p>
       <p id="guide-detail"></p>
-      <button id="reset">重置存档</button>
+      <div class="journey-actions">
+        <button id="seated-toggle" aria-pressed="false" title="开启后可用手柄 A/B/摇杆与键盘 C/Shift 一键下蹲轻跳">
+          舒适坐姿：关
+        </button>
+        <button id="reset">重置存档</button>
+      </div>
     </aside>
     <main id="intro">
       <div class="compass">✦</div>
@@ -62,7 +67,7 @@
     <footer>
       <div id="biome">
         <i></i>
-        <div><small id="english">SUNLIT CANYON</small><span id="chinese">晨曦冰晶明窟</span></div>
+        <div><small id="english">SUNLIT CANYON</small><span id="chinese">晨曦明窟 · 开灯</span></div>
       </div>
       <div class="bar" id="sim-controls">
         <span
@@ -79,19 +84,20 @@
             <path d="M2 7Q2 2 7 2v5Z" fill="currentColor" /></svg
           >画圈</span
         >
-        <span title="点击矿簇、按 F 或空格敲矿，二阶可按住蓄力"
-          ><kbd>F</kbd><span id="strikeVerb">敲矿</span></span
-        ><span><kbd>T</kbd>掷锤</span><span><kbd>E</kbd>磁吸 / 射击</span><span><kbd>V</kbd>赏玩</span>
-        <span><kbd>D</kbd>信标</span><span><kbd>WASD</kbd>探头</span><span><kbd>R</kbd>回正</span>
-        <button id="change"><kbd>B</kbd>换景</button>
+        <span title="点击 / F / 空格脱手回旋掷锤，长按 0.4s 蓄力金光破甲"
+          ><kbd>F</kbd><span id="strikeVerb">甩锤·蓄力</span></span
+        ><span><kbd>E</kbd>极速涡流</span><span><kbd>V</kbd>赏玩</span>
+        <span><kbd>D</kbd>信标</span><span title="C下蹲躲晶雾 · Shift轻跳跃冲击波 · WASD探头侧身"><kbd>C</kbd>蹲 <kbd>Shift</kbd>跳</span>
+        <button id="change"><kbd>B</kbd><span id="light-label">☀开灯</span></button>
         <button id="launch-cathedral" hidden>★ 跃入星门</button>
         <button id="speed-toggle" hidden>速度：标准观光</button>
         <button id="enter" aria-describedby="xr-controls">进入 MR</button>
         <div id="xr-controls" role="tooltip">
-          <strong>Quest 手柄（轻盈免瞄准版）</strong>
-          <div>右侧握按住空中随手画圈开大裂隙（无需贴墙/家具）</div>
-          <div>轻挥右手或轻点右扳机敲矿 · 快甩或挥后松扳机回旋投锤</div>
-          <div>按住左扳机即刻伸出磁吸光索/射击 · 左侧握赏玩 · X 换景</div>
+          <strong>Quest 3S 手柄（V2 脱手掷锤 + 极速涡流 + 坐姿模式）</strong>
+          <div>右握键(Grip)按住空中画圈开裂隙 · 左握键赏玩宝石</div>
+          <div>右扳机按住轻甩脱手掷锤（按住 0.4s 金光破甲 · 回手再甩连段 · 可弹反晶球）</div>
+          <div>左扳机按住开启极速磁吸涡流（4~8 颗连珠吸入）/ 脉冲射击</div>
+          <div>左 X 切换开灯☀/关灯🌙 · 左 Y 切换舒适坐姿模式（右B/摇杆下蹲 · 右A/摇杆上跳）</div>
         </div>
       </div>
       <div class="bar" id="review">

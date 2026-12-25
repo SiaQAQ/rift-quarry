@@ -419,13 +419,16 @@ export class MinecartAdventure {
     if (g.links[0]) this.beamTip.copy(g.links[0]!.position)
     else if (ray && active) ray.at(5.5, this.beamTip)
     else this.beamTip.copy(this.muzzle)
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const item = g.links[i],
         tip = links[i]!
       if (item) tip.set(item.position.x, item.position.y, item.position.z, 1)
       else if (active && ray)
-        tip.set(this.beamTip.x, this.beamTip.y, this.beamTip.z, i === 0 ? 0.92 : 0.54)
+        tip.set(this.beamTip.x, this.beamTip.y, this.beamTip.z, i === 0 ? 0.94 : 0.62)
       else tip.w = i === 0 ? -1 : 0
+    }
+    if (ribbon.material.uniforms.uVortex) {
+      ribbon.material.uniforms.uVortex.value = active ? (pulling ? 1 : 0.72) : 0
     }
   }
 

@@ -6,6 +6,7 @@ import {
   type IAudioHapticsFeedback,
   type SurfaceKind,
 } from '../types/contracts'
+import type { LightPhase } from '../types/contracts-v2'
 
 export const NOTES = [523.25, 587.33, 659.25, 783.99, 880] as const
 const ignore = () => {}
@@ -17,12 +18,18 @@ type Actuator = {
 const rumbles: Record<number, GamepadEffectParameters> = {}
 for (const [level, ms] of [
   [0.18, 28],
+  [0.24, 24],
+  [0.28, 26],
   [0.35, 30],
-  [0.78, 75],
-  [1, 120],
-  [0.85, 110],
+  [0.38, 34],
   [0.48, 45],
+  [0.58, 46],
   [0.65, 95],
+  [0.68, 48],
+  [0.78, 75],
+  [0.85, 110],
+  [0.88, 92],
+  [1, 120],
 ] as const) {
   rumbles[ms] = { duration: ms, startDelay: 0, weakMagnitude: level, strongMagnitude: level }
 }
@@ -36,7 +43,7 @@ function buzz(controller: Controller | null, level: number, ms: number) {
     const first = controller.hapticActuators?.[0]
     const a = first?.pulse || first?.playEffect ? first : controller.vibrationActuator
     if (a?.pulse) a.pulse(level, ms)?.catch(ignore)
-    else a?.playEffect?.('dual-rumble', rumbles[ms]!)?.catch(ignore)
+    else a?.playEffect?.('dual-rumble', rumbles[ms] ?? rumbles[45]!)?.catch(ignore)
   } catch {
     /* Runtimes may remove haptics between two frames. */
   }
@@ -66,6 +73,7 @@ class Voice {
     a.setValueAtTime(0, time + duration + 0.01)
   }
 }
+
 export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
   private ctx?: AudioContext
   private voices: Voice[] = []
@@ -74,10 +82,12 @@ export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
   private doublePulse: Partial<Record<HandSide, ReturnType<typeof setTimeout>>> = {}
   private rebound = () => buzz(this.controllers.right, 0.85, 110)
   private reboundLeft = () => buzz(this.controllers.left, 0.85, 110)
+
   setController(side: HandSide, controller: Controller | null) {
     if (!controller && this.controllers[side]) clearTimeout(this.doublePulse[side])
     this.controllers[side] = controller
   }
+
   async unlockFromGesture() {
     try {
       if (!this.ctx) {
@@ -94,11 +104,13 @@ export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
       /* Audio is optional in private or muted browser sessions. */
     }
   }
+
   private tone(hz: number, level: number, life: number, delay = 0, attack = 0.004, bend = 1) {
     if (!this.ctx || this.ctx.state !== 'running') return
     const voice = this.voices[this.index++ % this.voices.length]!
     voice.play(this.ctx.currentTime + delay, hz, level, life, attack, bend)
   }
+
   playStrike(comboStep: number, fractured: boolean, hand: HandSide) {
     const f = NOTES[Math.max(0, comboStep | 0) % 5]!
     this.tone(f, 0.24, 0.63)
@@ -118,17 +130,85 @@ export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
         this.doublePulse[hand] = setTimeout(hand === 'left' ? this.reboundLeft : this.rebound, 130)
     } else buzz(this.controllers[hand], 0.78, 75)
   }
+
   playGemCollect(chainIndex: number, gemId: GemId, hand: HandSide) {
-    const step = Math.max(0, chainIndex | 0) % 10
+    const raw = Math.max(0, chainIndex | 0)
+    const step = raw % 10
     const f = NOTES[step % 5]! * (step >= 5 ? 2 : 1)
-    this.tone(f, 0.17, 0.76, 0, 0.009)
-    this.tone(f * 2, 0.054, 0.56, 0.01)
-    this.tone(f * 1.5, 0.06 + 0.004 * GEM_IDS.indexOf(gemId), 0.92, 0.048)
-    buzz(this.controllers[hand], 0.48, 45)
+    this.tone(f, 0.17, 0.72, 0, 0.008)
+    this.tone(f * 2, 0.054, 0.52, 0.01)
+    this.tone(f * 1.5, 0.06 + 0.004 * GEM_IDS.indexOf(gemId), 0.85, 0.042)
+    if (raw >= 6) buzz(this.controllers[hand], 0.68, 48)
+    else if (raw >= 3) buzz(this.controllers[hand], 0.58, 46)
+    else buzz(this.controllers[hand], 0.48, 45)
   }
+
   pulseSwing() {
     buzz(this.controllers.right, 0.35, 30)
   }
+
+  playChargeReady() {
+    this.tone(783.99, 0.11, 0.34, 0, 0.004, 1.12)
+    this.tone(1174.66, 0.06, 0.42, 0.03, 0.006, 1)
+    buzz(this.controllers.right, 0.28, 26)
+  }
+
+  playCatch(chain: number) {
+    const f = NOTES[Math.max(0, chain | 0) % 5]! * 1.5
+    this.tone(f, 0.12, 0.26, 0, 0.003, 1.08)
+    this.tone(f * 1.5, 0.06, 0.32, 0.018, 0.004, 1)
+    buzz(this.controllers.right, 0.38, 34)
+  }
+
+  playParry() {
+    this.tone(659.25, 0.22, 0.85, 0, 0.002, 1.25)
+    this.tone(987.77, 0.15, 0.92, 0.018, 0.003, 1.12)
+    this.tone(1318.51, 0.11, 0.98, 0.042, 0.004, 1)
+    buzz(this.controllers.right, 0.88, 92)
+  }
+
+  playPhaseSwitch(phase: LightPhase) {
+    if (phase === 'day') {
+      this.tone(523.25, 0.13, 0.68, 0, 0.01, 1.06)
+      this.tone(659.25, 0.11, 0.72, 0.05, 0.01, 1)
+      this.tone(783.99, 0.09, 0.82, 0.1, 0.01, 1)
+    } else {
+      this.tone(659.25, 0.12, 0.76, 0, 0.012, 0.94)
+      this.tone(493.88, 0.11, 0.82, 0.055, 0.012, 1)
+      this.tone(392.0, 0.1, 0.92, 0.11, 0.015, 1)
+    }
+    buzz(this.controllers.left, 0.28, 26)
+  }
+
+  playTideWarning(secondsLeft: number) {
+    const f = secondsLeft <= 1 ? 146.83 : secondsLeft === 2 ? 130.81 : 110.0
+    this.tone(f, 0.14, 0.62, 0, 0.04, 1.08)
+    this.tone(f * 2, 0.06, 0.55, 0.03, 0.03, 1)
+    buzz(this.controllers.left, 0.18, 28)
+    buzz(this.controllers.right, 0.18, 28)
+  }
+
+  playDodgeInspire() {
+    this.tone(587.33, 0.13, 0.45, 0, 0.005, 1.2)
+    this.tone(880.0, 0.11, 0.55, 0.04, 0.005, 1.12)
+    this.tone(1174.66, 0.09, 0.62, 0.08, 0.005, 1)
+    buzz(this.controllers.left, 0.35, 30)
+    buzz(this.controllers.right, 0.35, 30)
+  }
+
+  playArmorBounce() {
+    this.tone(246.94, 0.14, 0.18, 0, 0.002, 0.74)
+    this.tone(369.99, 0.06, 0.14, 0.01, 0.002, 0.82)
+    buzz(this.controllers.right, 0.24, 24)
+  }
+
+  playPeekFound() {
+    this.tone(659.25, 0.12, 0.55, 0, 0.006, 1)
+    this.tone(783.99, 0.11, 0.62, 0.06, 0.006, 1)
+    this.tone(1046.5, 0.1, 0.78, 0.12, 0.006, 1)
+    buzz(this.controllers.right, 0.28, 26)
+  }
+
   playPulse(tier: ToolTier) {
     const f = tier === 2 ? 880 : 659.25
     this.tone(f, 0.128, 0.21, 0, 0.003, 1.42)
@@ -136,11 +216,13 @@ export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
     this.tone(f * 0.5, 0.052, 0.11, 0, 0.002, 0.68)
     buzz(this.controllers.left, 0.35, 30)
   }
+
   playGrappleCast() {
-    this.tone(392, 0.095, 0.24, 0, 0.005, 1.48)
-    this.tone(783.99, 0.055, 0.28, 0.02, 0.008, 1.18)
+    this.tone(392, 0.095, 0.24, 0, 0.005, 1.55)
+    this.tone(783.99, 0.062, 0.28, 0.018, 0.008, 1.24)
     buzz(this.controllers.left, 0.35, 30)
   }
+
   playFinaleChord() {
     buzz(this.controllers.left, 0.85, 110)
     buzz(this.controllers.right, 0.85, 110)
@@ -151,6 +233,7 @@ export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
     this.tone(783.99, 0.12, 2.8, 0.28, 0.03)
     this.tone(1046.5, 0.11, 2.6, 0.36, 0.04)
   }
+
   playPortalOpen(surface: SurfaceKind) {
     buzz(this.controllers.right, 0.65, 95)
     buzz(this.controllers.left, 0.65, 95)
@@ -161,6 +244,7 @@ export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
     this.tone(f * 3, 0.078, 2.6, 0.24, 0.22)
     this.tone(f * 4, 0.051, 1.7, 0.34, 0.12)
   }
+
   pulseDrawStroke(hand: HandSide) {
     buzz(this.controllers[hand], 0.18, 28)
   }

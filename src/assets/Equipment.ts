@@ -294,8 +294,8 @@ export function grapple(preview = false, level: ToolTier = 1) {
   const core = new T.Mesh(lens.geometry(), HandcraftedCelRockShader('sunlit_canyon', false, 0.82))
   core.material.uniforms.uCrystal!.value = -level
   root.add(core)
-  const strips = Array.from({ length: preview ? 1 : 3 }, (_, i) => {
-    const g = new T.PlaneGeometry(0.015, 0.24, 1, preview ? 48 : 32)
+  const strips = Array.from({ length: preview ? 1 : 4 }, (_, i) => {
+    const g = new T.PlaneGeometry(0.015, 0.24, 1, preview ? 48 : 20)
     const uv = g.getAttribute('uv')
     for (let k = 0; k < uv.count; k++) uv.setX(k, uv.getX(k) + i * 2)
     return g
@@ -306,19 +306,29 @@ export function grapple(preview = false, level: ToolTier = 1) {
       name: 'Starlight tether',
       uniforms: {
         uTime: clock,
-        uLinks: { value: [new T.Vector4(0, 0, 0, -1), new T.Vector4(0, 0, 0, 0), new T.Vector4(0, 0, 0, 0)] },
+        uVortex: { value: 0 },
+        uLinks: {
+          value: [
+            new T.Vector4(0, 0, 0, -1),
+            new T.Vector4(0, 0, 0, 0),
+            new T.Vector4(0, 0, 0, 0),
+            new T.Vector4(0, 0, 0, 0),
+          ],
+        },
       },
       transparent: true,
       side: T.DoubleSide,
       forceSinglePass: true,
       depthWrite: false,
       vertexShader: `
-      uniform float uTime;
-      uniform vec4 uLinks[3];
+      uniform float uTime, uVortex;
+      uniform vec4 uLinks[4];
       varying vec2 v;
       varying float power;
+      varying float vLane;
       void main(){
         float lane=floor(uv.x*.5);
+        vLane=lane;
         v=vec2(uv.x-lane*2.,uv.y);
         float t=uv.y, phase=t*9.-1.9*uTime;
         vec4 tip=uLinks[int(lane)];
@@ -334,11 +344,15 @@ export function grapple(preview = false, level: ToolTier = 1) {
           vec2 dir=end.xy-start.xy;
           vec2 across=normalize(vec2(-dir.y,dir.x)+vec2(.0001));
           vec3 p=mix(start,end,t);
-          float extent=min(1.6,distance(start,end));
+          float extent=min(2.0,distance(start,end));
           float arch=sin(t*3.141593)*extent;
-          float helix=(lane>.5)?(.048*(lane==1.?1.:-1.)*sin(t*14.+uTime*7.5+lane*2.1)):(.036*sin(phase));
-          p.y+=arch*(.055+.024*lane);
-          p.xy+=across*(arch*(helix+.014*cos(t*13.+uTime))+(v.x-.5)*(.024+.032*abs(p.z))*(lane<.5?1.15:.72));
+          // Visible starlight vortex funnel: narrow at hand muzzle, flaring & twisting along beam!
+          float funnel=t*(.065+.11*uVortex)*extent;
+          float swirlAngle=t*11.5-uTime*10.5+lane*1.5708;
+          float helix=(lane>.5)?(funnel*sin(swirlAngle)):(.036*sin(phase));
+          p.y+=arch*(.045+.018*lane)+(lane>.5?funnel*cos(swirlAngle)*.55:0.);
+          float widthScale=(lane<.5?1.25:.82)*(1.+.45*uVortex*t);
+          p.xy+=across*(helix+.014*arch*cos(t*13.+uTime)+(v.x-.5)*(.024+.032*abs(p.z))*widthScale);
           gl_Position=projectionMatrix*vec4(p,1.);
         }
       }
@@ -346,19 +360,21 @@ export function grapple(preview = false, level: ToolTier = 1) {
       fragmentShader: `
       varying vec2 v;
       varying float power;
-      uniform float uTime;
+      varying float vLane;
+      uniform float uTime, uVortex;
       void main(){
         float w=abs(v.x-.5)*2.;
-        float glimmer=pow(.5+.5*cos(v.y*57.+uTime*12.),10.);
-        float pullPulse=pow(.5+.5*cos(v.y*34.+uTime*16.),8.)*step(0.,power);
+        float glimmer=pow(.5+.5*cos(v.y*57.+uTime*14.),10.);
+        float pullPulse=pow(.5+.5*cos(v.y*38.+uTime*22.),7.)*step(0.,power);
         float core=exp(-5.4*w*w);
-        float glow=exp(-2.3*w*w);
-        float thread=exp(-90.*pow(abs(w-.46-.14*sin(v.y*22.-uTime*4.)),2.));
-        vec3 tint=mix(vec3(.24,.84,.88),vec3(.96,1.,.94),.68*core+.32*glimmer+.34*pullPulse);
-        float scatter=pow(max(0.,cos(v.y*101.+uTime*22.)),20.)*exp(-abs(v.x-.5-.27*sin(11.*v.y+uTime*3.))*19.);
-        tint+=.34*scatter;
+        float glow=exp(-2.1*w*w);
+        float thread=exp(-82.*pow(abs(w-.45-.15*sin(v.y*22.-uTime*5.2+vLane)),2.));
+        vec3 baseCyan=mix(vec3(.24,.84,.88),vec3(.42,.95,1.),uVortex*.65);
+        vec3 tint=mix(baseCyan,vec3(.98,1.,.94),.66*core+.32*glimmer+.38*pullPulse);
+        float scatter=pow(max(0.,cos(v.y*101.+uTime*26.)),18.)*exp(-abs(v.x-.5-.27*sin(11.*v.y+uTime*3.5))*18.);
+        tint+=.38*scatter;
         float fade=power<0.?1.-smoothstep(.42,1.,v.y):power;
-        gl_FragColor=vec4(tint,fade*min(.98,.72*core+.35*glow+.44*thread+.32*glimmer+.46*pullPulse+.49*scatter));
+        gl_FragColor=vec4(tint,fade*min(.98,.74*core+.38*glow+.46*thread+.34*glimmer+.52*pullPulse+.5*scatter));
       }
     `,
     }),

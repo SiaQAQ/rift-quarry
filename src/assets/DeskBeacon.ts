@@ -312,7 +312,7 @@ export class DeskBeacon {
     ctx.font = 'bold 38px "Microsoft YaHei UI", sans-serif'
     ctx.fillStyle = '#fff3d1'
     ctx.textBaseline = 'middle'
-    ctx.fillText(completed ? '典藏展台' : day ? '晨曦探索' : '幽蓝矿道', 98, 59)
+    ctx.fillText(completed ? '典藏展台' : day ? '开灯探索' : '关灯荧光', 98, 59)
     ctx.font = '38px "Segoe UI Symbol", sans-serif'
     ctx.fillText(completed ? '✦' : '⇄', 276, 56)
     ctx.fillStyle = '#aecfc8'

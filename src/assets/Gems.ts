@@ -1,12 +1,13 @@
 import * as T from 'three'
 import { GEM_IDS, type GemId, type Vec3Tuple } from '../types/contracts'
-import { HeroCrystalShader, nodeTransform, nodeStates } from '../shaders/HeroCrystalShader'
+import { HeroCrystalShader, nodeTransform, nodeStates, nodePhases } from '../shaders/HeroCrystalShader'
 import { clock, randomSource } from '../shaders/HandcraftedCelRockShader'
 
 type Cut = [height: number, width: number, twist: number]
 
 export class Gems {
   readonly state = nodeStates()
+  readonly phase = nodePhases()
   private index = 0
   private center: Vec3Tuple = [0, 0, 0]
   private indices: number[] = []
@@ -142,7 +143,7 @@ export class Gems {
     geo.setAttribute('aNodeIndex', new T.Float32BufferAttribute(this.indices, 1))
     geo.setAttribute('aNodeCenter', new T.Float32BufferAttribute(this.centers, 3))
     geo.computeVertexNormals()
-    const root = new T.Mesh(geo, HeroCrystalShader(this.state))
+    const root = new T.Mesh(geo, HeroCrystalShader(this.state, this.phase))
     if (this.glints.length) {
       const dots = new T.BufferGeometry()
       dots.setAttribute('position', new T.Float32BufferAttribute(this.glints, 3))
@@ -153,27 +154,32 @@ export class Gems {
           dots,
           new T.ShaderMaterial({
             name: 'Crystal flares',
-            uniforms: { uTime: clock, uNodeState: { value: this.state } },
+            uniforms: { uTime: clock, uNodeState: { value: this.state }, uNodePhase: { value: this.phase } },
             transparent: true,
             blending: T.AdditiveBlending,
             depthWrite: false,
             vertexShader: `
           ${nodeTransform}
           varying float pulse;
+          varying vec3 vTint;
           void main(){
             vec4 state=uNodeState[int(aNodeIndex)];
-            pulse=pow(.5+.5*sin(uTime*2.8+float(gl_VertexID)*4.3),3.)*state.z;
-            gl_Position=projectionMatrix*modelViewMatrix*vec4(moveNode(position,state),1.);
+            vec4 ph=uNodePhase[int(aNodeIndex)];
+            float isLive=mix(.15,1.,ph.y);
+            pulse=pow(.5+.5*sin(uTime*2.8+float(gl_VertexID)*4.3),3.)*state.z*isLive*(1.+.35*ph.w);
+            vTint=ph.x>1.5&&ph.x<2.5?vec3(.62,.98,1.):ph.x>3.5?vec3(.78,1.,.9):vec3(1.,.95,.81);
+            gl_Position=projectionMatrix*modelViewMatrix*vec4(moveNode(position,state,ph),1.);
             if(state.z<=0.)gl_Position=vec4(2.,2.,2.,1.);
             gl_PointSize=9.+pulse*24.;
           }
         `,
             fragmentShader: `
           varying float pulse;
+          varying vec3 vTint;
           void main(){
             vec2 q=abs(gl_PointCoord-.5);
             float ray=exp(-6.*length(q)-48.*min(q.x,q.y));
-            gl_FragColor=vec4(1.,.95,.81,(ray*1.9+exp(-9.*length(q)))*pulse);
+            gl_FragColor=vec4(vTint,(ray*1.9+exp(-9.*length(q)))*pulse);
           }
         `,
           }),

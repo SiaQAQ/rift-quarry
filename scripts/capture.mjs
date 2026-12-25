@@ -3,7 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { checkStereo } from './check-stereo.mjs'
 
-const dir = 'artifacts/m4/'
+const dir = 'artifacts/v2-p1/'
 mkdirSync(dir, { recursive: true })
 const executablePath = [
   process.env.CHROME_PATH,
@@ -57,10 +57,18 @@ page.on('console', (m) => {
 const wait = (ms) => page.waitForTimeout(ms)
 const status = page.locator('#journey')
 const key = (code) => page.keyboard.press(code)
-const guide = async (text) =>
-  page.waitForFunction((text) => document.querySelector('#guide').textContent.includes(text), text, {
-    timeout: 5500,
-  })
+const guide = async (text) => {
+  try {
+    await page.waitForFunction((text) => document.querySelector('#guide').textContent.includes(text), text, {
+      timeout: 12000,
+    })
+  } catch (err) {
+    const actual = await page.locator('#guide').textContent()
+    const detail = await page.locator('#guide-detail').textContent()
+    console.error('guide() expected:', text, '| actual #guide:', actual, '| #guide-detail:', detail)
+    throw err
+  }
+}
 const save = () => page.evaluate(() => JSON.parse(localStorage.getItem('rift-quarry.adventure.v1')))
 const go = async (q) => page.goto(base + '?' + q + '=1', { waitUntil: 'networkidle' })
 const aim = async (x, y) => {
@@ -198,18 +206,26 @@ async function cleanUpLoot() {
     const drops = await targets('gem')
     if (!drops.length) break
     await page.mouse.move(drops[0].x, drops[0].y)
-    await wait(450)
+    await wait(320)
   }
   await page.waitForSelector('#journey[data-drops="0"]', { timeout: 12000 })
 }
-async function breakAimed(expectedDrops = 5) {
-  for (let i = 0; i < 14; i++) {
-    if (Number(await status.getAttribute('data-drops')) >= expectedDrops) return
+async function breakAimed(expectedDrops = 5, expectedGemId) {
+  for (let i = 0; i < 16; i++) {
+    const total = Number(await status.getAttribute('data-drops'))
+    if (total >= expectedDrops) {
+      if (expectedGemId === undefined || (await targets('gem', expectedGemId)).length >= expectedDrops) return
+    }
     await key(i % 2 ? 'f' : 'Space')
-    await wait(650)
+    await Promise.all([wait(650), waitFrames(10)])
   }
 }
-const drops = async (n) => page.waitForSelector('#journey[data-drops="' + n + '"]', { timeout: 12000 })
+const drops = async (n) =>
+  page.waitForFunction(
+    (min) => Number(document.querySelector('#journey')?.getAttribute('data-drops')) >= min,
+    n,
+    { timeout: 20000 },
+  )
 const pressView = async (n) => {
   await key(String(n))
   await wait(1500)
@@ -288,9 +304,56 @@ async function checkLayout() {
   assert.deepEqual(errors, [])
 }
 
+async function checkShowcase() {
+  await go('showcase')
+  await page.locator('#form').click()
+  await wait(720)
+  await page.locator('#form').click()
+  assert.equal(await page.locator('.specimen b').last().textContent(), '△ 280')
+  await page.locator('#tools').click()
+  await page.mouse.move(width * 0.5, height * 0.31)
+  await page.mouse.down()
+  await page.mouse.move(width * 0.59, height * 0.34, { steps: 6 })
+  await page.mouse.up()
+  await page.mouse.click(width * 0.5, height * 0.31)
+  await page.waitForSelector('body.solo', { state: 'attached' })
+  await key('Escape')
+  await page.waitForSelector('body:not(.solo)', { state: 'attached' })
+  await page.locator('#beacon').click()
+  await wait(500)
+  assert.equal(await page.locator('.specimen b').textContent(), '△ 1372')
+  await shot('showcase_m4_beacon')
+  await page.locator('#encounter').click()
+  await wait(1320)
+  await shot('showcase_m4_assets')
+  const cards = await page.locator('.specimen').allTextContents()
+  assert.equal(cards.length, 6)
+  for (const [i, name] of [
+    '探险木铜矿车',
+    '共振晶锤',
+    '星光索',
+    '掌心托握',
+    '水晶蝙蝠',
+    '星晶小蛛',
+  ].entries()) {
+    assert.ok(cards[i].includes(name))
+    const count = Number(cards[i].split('△')[1])
+    assert.ok(count > 0 && count <= [4500, 750, 850, 1050, 420, 420][i])
+  }
+  console.log(
+    'PASS  showcase forms, rotation, zoom, 6-gem exhibition desk, M4 minecart tray and clean console',
+    cards,
+  )
+  assert.deepEqual(errors, [])
+}
+
 try {
   if (process.env.LAYOUT_ONLY) await checkLayout()
-  else {
+  else if (process.env.SHOWCASE_ONLY) await checkShowcase()
+  else if (process.env.STEREO_ONLY) {
+    await page.close()
+    await checkStereo(browser, base)
+  } else {
     await go('sim')
     await page.waitForSelector('#perf[data-active="0"]')
     // Verify imperfect open-loop hand-drawn circle opens a large wall rift cleanly.
@@ -303,27 +366,34 @@ try {
       [747, 650],
       [640, 710],
     ])
+    // 100% Boomerang throw on click (outbound + return ~0.48s)
     await page.mouse.click((width * qx) / 1920, (height * qy) / 1080)
     await guide('◆◆◇')
-    await wait(520)
+    await Promise.all([wait(680), waitFrames(10)])
+    // Second boomerang throw on Space (shot mid-flight to inspect physical boomerang arc!)
     await key('Space')
-    await wait(344)
+    await Promise.all([wait(160), waitFrames(2)])
     await shot('sim_rift_and_aim')
+    await Promise.all([wait(520), waitFrames(8)])
     await guide('◆◇◇')
-    await wait(580)
+    await Promise.all([wait(600), waitFrames(8)])
     await aimGuide('主线密钥 #1', [
       [767, 532],
       [790, 529],
       [814, 529],
       [740, 540],
     ])
-    await breakAimed(5)
+    await breakAimed(5, 2)
     await drops(5)
-    await wait(900)
+    await Promise.all([wait(800), waitFrames(5)])
     await pointTo('gem', 2, 1)
     await page.keyboard.down('e')
-    await page.waitForSelector('#journey[data-pull="1"]', { timeout: 8000 })
-    await wait(240)
+    await page.waitForFunction(
+      () => Number(document.querySelector('#journey')?.getAttribute('data-pull')) >= 1,
+      null,
+      { timeout: 12000 },
+    )
+    const pullPeak = Number(await status.getAttribute('data-pull'))
     await shot('sim_grapple_light')
     await cleanUpLoot()
     await page.keyboard.up('e')
@@ -331,7 +401,7 @@ try {
     assert.equal(chapter.currentAct, 2)
     assert.equal(chapter.gemCounts.nebula_amethyst, 5)
     console.log(
-      'PASS  rough circle drawing, click/Space/F, wide hammer cone, magnetic grapple, first key',
+      'PASS  V2 Phase 1 boomerang click/Space/F, hyper-vortex multi-pull (peak ' + pullPeak + '), first key',
       JSON.stringify(chapter),
     )
     await aim(960, 540)
@@ -342,6 +412,25 @@ try {
     await page.mouse.move(width * 0.59, height * 0.5, { steps: 7 })
     await page.keyboard.up('v')
     await page.waitForSelector('#journey[data-inspection="false"]', { timeout: 6000 })
+    // Verify persistent Comfort/Seated Mode switch & seated Duck/Hop keys (C / Shift)
+    const seatedBtn = page.locator('#seated-toggle')
+    assert.equal(await seatedBtn.getAttribute('aria-pressed'), 'false')
+    await seatedBtn.click()
+    await wait(160)
+    assert.equal(await seatedBtn.getAttribute('aria-pressed'), 'true')
+    const comfortSaved = await page.evaluate(() => JSON.parse(localStorage.getItem('rift-quarry.comfort.v2')))
+    assert.equal(comfortSaved?.seatedMode, true)
+    await page.keyboard.down('c')
+    await wait(240)
+    await page.keyboard.up('c')
+    await page.keyboard.down('Shift')
+    await wait(240)
+    await page.keyboard.up('Shift')
+    await shot('sim_seated_mode')
+    await seatedBtn.click()
+    await wait(160)
+    assert.equal(await seatedBtn.getAttribute('aria-pressed'), 'false')
+    console.log('PASS  Comfort/Seated Mode toggle, persistence, and seated Duck/Hop')
     await pressView(2)
     await draw(0.147)
     await page.waitForSelector('#journey[data-desk="true"]', { timeout: 8000 })
@@ -356,9 +445,12 @@ try {
     await wait(660)
     await page.mouse.click(width * 0.5, (height * 835) / 1080)
     await page.waitForSelector('body.night', { state: 'attached', timeout: 6000 })
+    assert.ok((await page.locator('#light-label').textContent()).includes('关灯'))
+    await shot('sim_night_phase')
     await key('b')
     await page.waitForSelector('body:not(.night)', { state: 'attached', timeout: 6000 })
-    console.log('PASS  cradle and release, drawn desk, D, trigger badge and B')
+    assert.ok((await page.locator('#light-label').textContent()).includes('开灯'))
+    console.log('PASS  cradle and release, drawn desk, D, Lights On/Off badge and B')
     await pressView(3)
     await draw(0.36)
     await wait(1100)
@@ -373,14 +465,17 @@ try {
       [860, 520],
     ])
     await key('t')
-    await wait(240)
+    await Promise.all([wait(240), waitFrames(3)])
     await shot('sim_floor_shaft')
     await drops(5)
-    await wait(1200)
+    await Promise.all([wait(900), waitFrames(6)])
     await pointTo('gem', 3, 1)
     await page.mouse.down({ button: 'right' })
-    await page.waitForSelector('#journey[data-pull="1"]', { timeout: 8000 })
-    await wait(180)
+    await page.waitForFunction(
+      () => Number(document.querySelector('#journey')?.getAttribute('data-pull')) >= 1,
+      null,
+      { timeout: 12000 },
+    )
     await shot('sim_floor_fishing')
     await cleanUpLoot()
     await page.mouse.up({ button: 'right' })
@@ -390,7 +485,7 @@ try {
     assert.equal(tier2.hammerTier, 2)
     assert.equal(tier2.gemCounts.aurora_emerald, 5)
     console.log(
-      'PASS  misty shaft, boomerang and deep fishing, real T1 to T2 triple pull',
+      'PASS  misty shaft, boomerang and hyper-vortex deep fishing, T1 -> T2 upgrade (8-gem vortex)',
       JSON.stringify(tier2),
     )
     await pressView(4)
@@ -401,10 +496,13 @@ try {
     }
     assert.equal((await targets('bat')).length, 2)
     assert.equal((await targets('spider')).length, 2)
+    // Turn lights ON ☀ in Starlight Dome so Bat 1's Shadow Shield dispels!
+    await key('b')
+    await wait(260)
     const bat = await pointTo('bat', undefined, 1)
-    console.log('Tracking rendered bat', JSON.stringify(bat))
+    console.log('Tracking rendered bat (Day phase dispels shadow_shield)', JSON.stringify(bat))
     await page.keyboard.down('e')
-    await wait(450)
+    await wait(350)
     await shot('sim_pulse_fire')
     for (let s = 0; s < 16; s++) {
       if ((await targets('bat')).length < 2) break
@@ -431,7 +529,7 @@ try {
     assert.deepEqual(ready.keystonesUnlocked, ['nebula_amethyst', 'aurora_emerald', 'star_sapphire'])
     assert.equal(ready.minecartCompleted, false)
     console.log(
-      'PASS  starlight dome, live creature lock, two hits, sapphire and common drops, fourth chapter',
+      'PASS  starlight dome, Day light dispels shadow_shield, live creature lock, sapphire drops, fourth chapter',
       JSON.stringify(ready),
     )
     await pressView(1)
@@ -449,7 +547,12 @@ try {
     console.log('PASS  Web Audio master signal sampled in Chrome', JSON.stringify(sound))
     await key('d')
     await page.waitForSelector('#journey[data-desk="false"]', { timeout: 6000 })
-    await key('b')
+    // Ensure we are in Night phase (twilight_mine) for honey_citrine ricochet test
+    const isNightNow = await page.evaluate(() => document.body.classList.contains('night'))
+    if (!isNightNow) {
+      await key('b')
+      await wait(240)
+    }
     await key('r')
     await wait(900)
     await aimGuide('晨曦蜜黄晶', [
@@ -462,15 +565,15 @@ try {
     ])
     await page.keyboard.down('f')
     await page.waitForFunction(
-      () => document.querySelector('#guide')?.textContent?.includes('蓄力已满'),
+      () => document.querySelector('#guide')?.textContent?.includes('蓄力破甲已满'),
       null,
-      { timeout: 10000 },
+      { timeout: 15000 },
     )
     await page.keyboard.up('f')
-    await wait(450)
+    await Promise.all([wait(320), waitFrames(4)])
     await shot('sim_tier2_fan')
     await drops(10)
-    console.log('PASS  charged tier 2 fan breaks two neighbouring nodes in one swing')
+    console.log('PASS  0.4s charged armor-piercing boomerang ricochets & breaks two neighbouring nodes in one throw')
     await key('b')
     await wait(300)
     // Launch Act 4 VR Minecart Cathedral rollercoaster directly from Grand Star Gate!

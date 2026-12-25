@@ -5,6 +5,7 @@ import { classify } from '../spatial/FreehandCircleRecognizer'
 import { Stroke } from '../spatial/Stroke'
 import type { QuarryPlay } from '../gameplay/QuarryPlay'
 import type { MinecartAdventure } from '../gameplay/MinecartAdventure'
+import type { VirtualBodyInput } from '../types/contracts-v2'
 import { room, writingTable } from './Room'
 
 export class DesktopSimulator {
@@ -21,6 +22,8 @@ export class DesktopSimulator {
   private pointer = -1
   private charging: string | null = null
   private charge = 0
+  private mouseCharging = false
+  private mouseCharge = 0
   private down = new T.Vector2()
   private travel = 0
   private badge = false
@@ -42,7 +45,9 @@ export class DesktopSimulator {
   private seatOffset = new T.Vector3()
   private lookQuat = new T.Quaternion()
   private lookEuler = new T.Euler(0, 0, 0, 'YXZ')
+  private virtualBody: VirtualBodyInput = { duck: false, hop: false, lean: 0, peek: false }
   enabled = true
+
   constructor(
     scene: T.Scene,
     private camera: T.PerspectiveCamera,
@@ -119,9 +124,9 @@ export class DesktopSimulator {
       canvas.setPointerCapture(e.pointerId)
       this.down.set(e.clientX, e.clientY)
       this.travel = 0
+      this.mouseCharge = 0
       this.badge = game.portals.beacon.hitsBadge(this.ray.ray)
       if (this.badge) return
-      // The wooden console is also a drawable surface after the first key.
       this.tabletop =
         this.mode === 1 &&
         game.engine.canOpenSurface('desk') &&
@@ -131,6 +136,9 @@ export class DesktopSimulator {
         this.consoleHit.z > -0.15 &&
         this.consoleHit.z < 0.49
       aim(e)
+      // Stationary left-hold charges armor-piercing boomerang throw when a cave portal is open;
+      // dragging >= 8px seamlessly switches to freehand circle drawing!
+      this.mouseCharging = !this.tabletop && !!game.portals.getActiveCavePortal() && !game.hitsStarGate(this.ray.ray)
       stroke.begin(this.point)
     }
     canvas.onpointermove = (e) => {
@@ -142,6 +150,10 @@ export class DesktopSimulator {
       if (!aim(e)) return
       if (!this.minecart?.active && e.pointerId === this.pointer) {
         this.travel = Math.max(this.travel, Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y))
+        if (this.travel >= 8) {
+          this.mouseCharging = false
+          this.mouseCharge = 0
+        }
         if (!this.badge) stroke.add(this.point)
       }
     }
@@ -152,7 +164,10 @@ export class DesktopSimulator {
       }
       if (!this.enabled || e.pointerId !== this.pointer) return
       const valid = aim(e)
-      const tap = valid && this.travel < 7 && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 7
+      const tap = valid && this.travel < 8 && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 8
+      const charged = this.mouseCharge >= 1
+      this.mouseCharging = false
+      this.mouseCharge = 0
       if (this.badge) {
         if (tap && game.portals.beacon.hitsBadge(this.ray.ray)) stroke.toggle()
       } else if (tap && !this.tabletop) {
@@ -160,7 +175,8 @@ export class DesktopSimulator {
         if (game.hitsStarGate(this.ray.ray) && this.minecart?.start()) {
           /* launched cathedral ride */
         } else {
-          game.manual(this.ray.ray, false)
+          // 100% boomerang throw: tap = quick light throw, stationary hold >= 0.4s = charged armor-pierce!
+          game.manual(this.ray.ray, false, true, charged)
         }
       } else if (valid) {
         stroke.add(this.point)
@@ -173,9 +189,15 @@ export class DesktopSimulator {
     }
     canvas.onpointercancel = () => this.cancel()
     window.addEventListener('keydown', (e) => {
-      if (!this.enabled || e.altKey || e.ctrlKey || e.metaKey) return
+      if (!this.enabled || e.altKey || e.metaKey) return
       if (e.code === 'Space') e.preventDefault()
       if (e.repeat) return
+      // Allow ControlLeft / ControlRight for seated Duck without firing other shortcuts.
+      if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
+        this.keys.add(e.code)
+        return
+      }
+      if (e.ctrlKey) return
       if (this.minecart?.active) {
         if (e.code === 'KeyF' || e.code === 'Space' || e.code === 'KeyT') {
           this.ray.setFromCamera(this.mouse, camera)
@@ -187,16 +209,16 @@ export class DesktopSimulator {
       }
       if (/^Digit[1-4]$/.test(e.code)) choose(Number(e.code.slice(-1)))
       if (e.code === 'Enter' && game.starGateReady && this.minecart?.start()) return
-      if (e.code === 'KeyT' && !stroke.active && !game.inspecting) game.manual(this.ray.ray, true, true)
+      // T = instant power armor-piercing boomerang throw shortcut
+      if (e.code === 'KeyT' && !stroke.active && !game.inspecting) game.manual(this.ray.ray, true, true, true)
+      // F / Space: tap = light boomerang throw, hold >= 0.4s (T1 & T2) = golden armor-piercing throw!
       if (e.code === 'KeyF' || e.code === 'Space') {
         if (!stroke.active && !game.inspecting && !this.charging) {
-          if (game.engine.getState().hammerTier === 2) {
-            this.charging = e.code
-            this.charge = 0
-          } else game.manual(this.ray.ray, true)
+          this.charging = e.code
+          this.charge = 0
         }
       }
-      if (e.code === 'KeyV' && !game.canInspect) game.message('先用左手光索收集一颗宝石再赏玩')
+      if (e.code === 'KeyV' && !game.canInspect) game.message('先用左手极速涡流收集一颗宝石再赏玩')
       if (e.code === 'KeyD') {
         this.dHold = 0
         this.rightward = this.keys.has('KeyW') || this.keys.has('KeyS')
@@ -217,7 +239,7 @@ export class DesktopSimulator {
       }
       if (e.code === this.charging) {
         if (this.enabled && !this.stroke.active && !game.inspecting)
-          game.manual(this.ray.ray, true, false, this.charge >= 1)
+          game.manual(this.ray.ray, true, true, this.charge >= 1)
         this.charging = null
         this.charge = 0
       }
@@ -225,18 +247,23 @@ export class DesktopSimulator {
     })
     window.addEventListener('blur', () => this.cancel())
   }
+
   private cancel() {
     this.keys.clear()
     this.charging = null
     this.charge = 0
+    this.mouseCharging = false
+    this.mouseCharge = 0
     this.dHold = this.pointer = -1
     this.pull = this.tabletop = this.badge = false
     this.stroke.cancel()
   }
+
   show(visible: boolean) {
     this.enabled = this.environment.visible = this.left.root.visible = this.right.root.visible = visible
     this.cancel()
   }
+
   setCathedralMode(inCathedral: boolean) {
     if (!this.enabled) return
     this.environment.visible = !inCathedral
@@ -252,6 +279,7 @@ export class DesktopSimulator {
       }
     }
   }
+
   update(dt: number, t: number) {
     const c = this.camera
     const narrow = T.MathUtils.clamp(0.89 * c.aspect, 0.44, 1)
@@ -259,7 +287,6 @@ export class DesktopSimulator {
     if (this.minecart?.active) {
       this.stroke.guide.visible = false
       if (this.minecart.inCathedral) {
-        // Ride inside the handcrafted wooden minecart cockpit with zero roll!
         this.seatOffset.set(0, 1.24, -0.05).applyQuaternion(this.minecart.cartQuaternion)
         c.position.copy(this.minecart.cartPosition).add(this.seatOffset)
         this.lookEuler.set(-0.08 + this.mouse.y * 0.34, -this.mouse.x * 0.46, 0, 'YXZ')
@@ -310,11 +337,29 @@ export class DesktopSimulator {
     const k = this.keys,
       speed = dt * 0.94
     if (this.charging) this.charge = Math.min(1, this.charge + dt / CHARGE_SECONDS)
+    if (this.mouseCharging && this.travel < 8) {
+      this.mouseCharge = Math.min(1, this.mouseCharge + dt / CHARGE_SECONDS)
+    }
+    const totalCharge = Math.max(this.charge, this.mouseCharge)
     const inspecting = k.has('KeyV') && this.game.canInspect
     if (this.dHold >= 0) {
       this.dHold += dt
       if (this.dHold >= 0.165) this.rightward = true
     }
+
+    // Desktop body-motion / Comfort Seated shortcuts:
+    // C / Ctrl = Duck; Shift = Light Hop; Q / A / D = Side Lean Dodge; W + off-axis = Peek!
+    this.virtualBody.duck = k.has('KeyC') || k.has('ControlLeft') || k.has('ControlRight')
+    this.virtualBody.hop = k.has('ShiftLeft') || k.has('ShiftRight')
+    this.virtualBody.lean = k.has('KeyQ')
+      ? -1
+      : k.has('KeyA')
+        ? -1
+        : k.has('KeyD') && this.rightward
+          ? 1
+          : 0
+    this.virtualBody.peek = k.has('KeyW') && (Math.abs(this.eye.x) > 0.2 || k.has('KeyA') || k.has('KeyD'))
+
     if (!this.stroke.active && !this.badge && !inspecting) {
       this.eye.x = T.MathUtils.clamp(
         this.eye.x + speed * (+(k.has('KeyD') && this.rightward) - +k.has('KeyA')),
@@ -324,14 +369,14 @@ export class DesktopSimulator {
       this.eye.z = T.MathUtils.clamp(this.eye.z + speed * (+k.has('KeyS') - +k.has('KeyW')), 0.76, 3.35)
       c.position.x = T.MathUtils.damp(
         c.position.x,
-        this.eye.x + (this.mode === 1 ? 0.16 : 0.027) * this.mouse.x,
+        this.eye.x + this.game.motion.virtualOffsetSide * 0.55 + (this.mode === 1 ? 0.16 : 0.027) * this.mouse.x,
         7,
         dt,
       )
       c.position.y = T.MathUtils.damp(
         c.position.y,
-        this.eye.y + (this.mode === 1 ? 0.105 : 0.024) * this.mouse.y,
-        7,
+        this.eye.y + this.game.motion.virtualOffsetY + (this.mode === 1 ? 0.105 : 0.024) * this.mouse.y,
+        9,
         dt,
       )
       c.position.z = T.MathUtils.damp(c.position.z, this.eye.z, 8, dt)
@@ -363,13 +408,10 @@ export class DesktopSimulator {
     this.left.root.rotation.set(-0.62, 0.19, -0.49)
     this.right.root.position.set(offset, -0.237 + Math.sin(t * 1.27 + 0.9) * 0.004, -0.64)
     this.right.root.position.y -= this.rest * 0.205
-    // Leave the flight path unobstructed when looking at the ceiling.
     if (this.mode === 4) {
       this.right.root.position.y -= 0.162 * narrow
       this.right.root.position.x += 0.052 * narrow
     }
-    // Foreshorten the head in first person so the forward point follows
-    // the sightline. The equipment tray shows the unobstructed profile.
     this.right.root.rotation.set(-0.115, 0.251 - this.mouse.x * 0.17, 0.24 + 0.029 * Math.sin(t * 0.8))
     this.badge = this.pointer >= 0 && this.badge
     this.view = T.MathUtils.damp(this.view, inspecting ? 1 : 0, 13, dt)
@@ -390,7 +432,8 @@ export class DesktopSimulator {
     this.right.root.rotation.x -= 0.31 * swing
     this.right.root.position.z -= 0.043 * swing
     const pose = this.right.mitt.morphTargetInfluences!
-    pose[1] = T.MathUtils.damp(pose[1]!, this.stroke.active ? 1 : 0, 13, dt)
+    const drawingPose = this.stroke.active && !this.mouseCharging
+    pose[1] = T.MathUtils.damp(pose[1]!, drawingPose ? 1 : 0, 13, dt)
     this.right.tool.visible = pose[1]! < 0.45
     this.right.mitt.rotation.y = -Math.PI * 0.5 * pose[1]!
     c.updateWorldMatrix(true, false)
@@ -402,14 +445,14 @@ export class DesktopSimulator {
       this.left,
       this.right,
       ray,
-      this.stroke.active ? null : ray,
+      drawingPose ? null : ray,
       this.pull || k.has('KeyE'),
       inspecting,
       false,
       this.turn,
       c,
-      this.charge,
-      false,
+      totalCharge,
+      this.virtualBody,
     )
     this.turn = 0
   }

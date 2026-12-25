@@ -70,6 +70,7 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
       uTime: clock,
       uStrike: { value: 0 },
       uFitting: { value: 0 },
+      uPhaseShift: { value: 0 },
       uLightDir: { value: new T.Vector3(-0.49, 0.82, 0.34).normalize() },
       uRimColor: { value: display(p.sun) },
       uFogColor: { value: display(p.fog) },
@@ -109,7 +110,7 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
     fragmentShader: `
       uniform sampler2D brushNoise;
       uniform vec3 uLightDir, uRimColor, uFogColor;
-      uniform float uBrushStrength, uOpacity, uStrike,uCrystal,uTime;
+      uniform float uBrushStrength, uOpacity, uStrike,uCrystal,uTime,uPhaseShift;
       uniform vec2 uFogRange;
       varying vec3 vWorld, vWorldNormal, uLitColor, uShadowTint;
       varying float vVertexAO;
@@ -128,6 +129,13 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
         vec3 viewDir=normalize(cameraPosition-vWorld);
         float rim=pow(1.0-clamp(dot(vWorldNormal,viewDir),0.,1.),3.2)*smoothstep(0.1,0.7,wrapped);
         col+=uRimColor*rim*0.22+n*1.35;
+        if(uPhaseShift>.01){
+          // Night phase tint: cool bioluminescent indigo shadow shift while keeping colored lightness >= 16%.
+          col=mix(col,col*vec3(.68,.78,.96)+vec3(.04,.06,.11),uPhaseShift*.62);
+        }else if(uPhaseShift<-.01){
+          // Day phase lift: warm sunlit dawn clarity inside dark domes.
+          col=mix(col,col*vec3(1.16,1.12,1.02)+vec3(.11,.095,.055),(-uPhaseShift)*.62);
+        }
         float haze=smoothstep(uFogRange.x,uFogRange.y,length(cameraPosition-vWorld));
         float L=.5*(max(max(col.r,col.g),col.b)+min(min(col.r,col.g),col.b));
         col+=max(.16-L,0.);
@@ -142,7 +150,8 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
           float wave=.52+.28*cos(vPaint.x*94.+uStrike*10.);
           col=mix(col,tint*.55+vec3(.47),uStrike*(wave+.17));
         }
-        gl_FragColor=vec4(vVertexAO<0.?uLitColor:mix(col,uFogColor,haze),uOpacity);
+        vec3 fogTint=uPhaseShift>.01?mix(uFogColor,vec3(.24,.32,.46),uPhaseShift*.55):uPhaseShift<-.01?mix(uFogColor,vec3(.78,.84,.86),(-uPhaseShift)*.52):uFogColor;
+        gl_FragColor=vec4(vVertexAO<0.?uLitColor:mix(col,fogTint,haze),uOpacity);
         ${output}
       }
     `,

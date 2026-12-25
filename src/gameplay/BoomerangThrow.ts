@@ -3,13 +3,15 @@ import { HAMMER_TIP } from '../assets/Equipment'
 import type { Vec3Tuple } from '../types/contracts'
 
 const tip: Vec3Tuple = HAMMER_TIP
-export const RETURN_DURATION = 0.38
+export const RETURN_DURATION = 0.28
 
-// The same mesh leaves the glove and returns to a LIVE controller pose.
-// Measure the unanimated grip independently so the flight never arms a swing.
+// The same mesh leaves the glove, curves with magnetic guidance to its primary target,
+// optionally ricochets in a crisp bounce arc to a second target, and spins back to the
+// LIVE right-hand pose. Measure the unanimated grip independently so flight never arms a throw.
 export class BoomerangThrow {
   readonly start = new T.Vector3()
   readonly end = new T.Vector3()
+  readonly ricochetEnd = new T.Vector3()
   readonly current = new T.Vector3()
   private lateral = new T.Vector3()
   private inverse = new T.Matrix4()
@@ -17,52 +19,130 @@ export class BoomerangThrow {
   private age = 0
   private spin = 0
   outbound = 0
+  ricochetDuration = 0
+  returnDuration = RETURN_DURATION
+  hasRicochet = false
+  charged = false
+  perfectCatch = false
+  parryThrow = false
   active = false
-  launch(from: T.Vector3, target: T.Vector3) {
+  returning = false
+  justCaught = false
+
+  launch(
+    from: T.Vector3,
+    target: T.Vector3,
+    secondary: T.Vector3 | null = null,
+    speedScale = 1,
+    charged = false,
+    perfectCatch = false,
+    parryThrow = false,
+  ) {
     this.active = true
+    this.returning = false
+    this.justCaught = false
     this.age = this.spin = 0
+    this.charged = charged
+    this.perfectCatch = perfectCatch
+    this.parryThrow = parryThrow
     this.start.copy(from)
     this.current.copy(from)
     this.end.copy(target)
-    this.outbound = T.MathUtils.clamp(0.2 + 0.032 * from.distanceTo(target), 0.24, 0.39)
-    this.offset.subVectors(target, from).normalize()
+    const dist = from.distanceTo(target)
+    const mult = Math.max(0.65, speedScale)
+    this.outbound = T.MathUtils.clamp((0.16 + 0.03 * dist) / mult, 0.14, 0.32)
+    this.returnDuration = perfectCatch ? 0.23 : RETURN_DURATION
+    if (secondary) {
+      this.hasRicochet = true
+      this.ricochetEnd.copy(secondary)
+      const hopDist = target.distanceTo(secondary)
+      this.ricochetDuration = T.MathUtils.clamp((0.11 + 0.042 * hopDist) / mult, 0.11, 0.19)
+    } else {
+      this.hasRicochet = false
+      this.ricochetDuration = 0
+    }
+    this.offset.subVectors(target, from)
+    if (this.offset.lengthSq() < 1e-6) this.offset.set(0, 0, -1)
+    else this.offset.normalize()
     this.lateral.set(-this.offset.z, 0, this.offset.x)
     if (this.lateral.lengthSq() < 0.05) this.lateral.set(1, 0, 0)
-    this.lateral.normalize().multiplyScalar(Math.min(0.24, 0.1 * from.distanceTo(target)))
+    this.lateral.normalize().multiplyScalar(Math.min(0.24, 0.095 * dist))
     return this.outbound
   }
+
+  get ricochetTime() {
+    return this.outbound + this.ricochetDuration
+  }
+
   reset() {
     this.active = false
+    this.returning = false
+    this.justCaught = false
+    this.hasRicochet = false
+    this.charged = false
+    this.perfectCatch = false
+    this.parryThrow = false
     this.age = this.spin = 0
+    this.ricochetDuration = 0
   }
+
   update(dt: number, hand: T.Vector3) {
+    this.justCaught = false
     if (!this.active) return
+    const prevAge = this.age
     this.age += dt
-    // Display the contact pose on the first frame that crosses the impact
-    // timestamp, including the exact half-way boundary at a fixed timestep.
-    if (
-      this.age >= this.outbound &&
-      this.age - dt < this.outbound &&
-      this.age < this.outbound + RETURN_DURATION
-    ) {
+    const ricochetEndTime = this.outbound + this.ricochetDuration
+
+    // Snap cleanly onto the primary contact point on the exact crossing frame.
+    if (this.age >= this.outbound && prevAge < this.outbound && this.age < ricochetEndTime + this.returnDuration) {
       this.current.copy(this.end)
       this.spin = -2 * Math.PI
+      this.returning = !this.hasRicochet
       return
     }
-    const comingBack = this.age >= this.outbound
-    const t = comingBack ? (this.age - this.outbound) / RETURN_DURATION : this.age / this.outbound
+
+    // Leg 1: Ricochet hop between primary and secondary target!
+    if (this.hasRicochet && this.age >= this.outbound && this.age < ricochetEndTime) {
+      this.returning = false
+      const t = T.MathUtils.clamp((this.age - this.outbound) / Math.max(0.0001, this.ricochetDuration), 0, 1)
+      this.current.lerpVectors(this.end, this.ricochetEnd, t)
+      this.current.y += Math.sin(Math.PI * t) * 0.13
+      this.spin = -2 * Math.PI * (1 + t * 1.15)
+      return
+    }
+
+    // Snap onto the secondary ricochet target on the exact crossing frame.
+    if (
+      this.hasRicochet &&
+      this.age >= ricochetEndTime &&
+      prevAge < ricochetEndTime &&
+      this.age < ricochetEndTime + this.returnDuration
+    ) {
+      this.current.copy(this.ricochetEnd)
+      this.spin = -4 * Math.PI
+      this.returning = true
+      return
+    }
+
+    const comingBack = this.age >= ricochetEndTime
+    this.returning = comingBack
+    const t = comingBack ? (this.age - ricochetEndTime) / this.returnDuration : this.age / this.outbound
     if (comingBack && t >= 1 - 1e-10) {
       this.current.copy(hand)
       this.reset()
+      this.justCaught = true
       return
     }
     const bend = Math.sin(Math.PI * t)
-    const w = comingBack ? 1 - (1 - t) ** 2 : t * (1.55 - 0.55 * t)
-    this.current.lerpVectors(comingBack ? this.end : this.start, comingBack ? hand : this.end, w)
-    this.current.addScaledVector(this.lateral, comingBack ? -bend : bend * 0.56)
-    this.current.y += bend * (comingBack ? 0.16 : 0.068)
-    this.spin = -2 * Math.PI * (comingBack ? 1 + w : w)
+    const w = comingBack ? 1 - (1 - t) ** 2 : t * (1.58 - 0.58 * t)
+    const returnFrom = this.hasRicochet ? this.ricochetEnd : this.end
+    this.current.lerpVectors(comingBack ? returnFrom : this.start, comingBack ? hand : this.end, w)
+    this.current.addScaledVector(this.lateral, comingBack ? -bend : bend * 0.54)
+    this.current.y += bend * (comingBack ? 0.15 : 0.064)
+    const baseSpin = this.hasRicochet ? 2 : 1
+    this.spin = -2 * Math.PI * (comingBack ? baseSpin + w * 1.25 : w)
   }
+
   pose(tool: T.Object3D, parent: T.Object3D) {
     if (!this.active) {
       tool.position.setScalar(0)

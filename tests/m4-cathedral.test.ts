@@ -131,8 +131,8 @@ describe('M4 Crystal Cathedral & Minecart Track', () => {
   })
 })
 
-describe('Playtest ergonomics: free-hand hammer, trigger magnetic beam, and step-by-step guidance', () => {
-  it('supports natural VR free-hand downward swings, tap-to-strike, and release-to-throw', () => {
+describe('Playtest ergonomics: 100% boomerang throw, hyper-vortex grapple, and step-by-step guidance', () => {
+  it('rejects empty free-hand swings and launches 100% boomerang throws on trigger flick or crisp tap', () => {
     const mine = new ResonanceMining()
     mine.bind(
       [{ gemId: 'prism_quartz', center: [0, 0, -0.7], height: 0.45 }],
@@ -142,41 +142,37 @@ describe('Playtest ergonomics: free-hand hammer, trigger magnetic beam, and step
     const ray = new T.Ray(v(0, 1.3, 1.4), v(0, 0, -1))
     const head = v(0.08, 1.3, 1.25)
 
-    // 1) Free-hand natural downward hammer chop in VR (trigger = false, freeSwing = true).
-    expect(mine.sampleSwing(0.016, ray, head, false, true)).toBe(false)
-    expect(mine.sampleSwing(0.016, ray, head.add(v(0, -0.014, -0.004)), false, true)).toBe(true)
-    mine.update(0.3)
+    // 1) Empty free-hand swing without holding right trigger MUST NOT fire (no melee air-chopping!).
+    expect(mine.sampleSwing(0.016, ray, head, false)).toBe(false)
+    expect(mine.sampleSwing(0.016, ray, head.clone().add(v(0, -0.02, -0.01)), false)).toBe(false)
+    expect(mine.flight.active).toBe(false)
+
+    // 2) Hold right trigger + gentle light flick -> physical boomerang detaches!
+    expect(mine.sampleSwing(0.016, ray, head, true)).toBe(false)
+    expect(mine.sampleSwing(0.016, ray, head.clone().add(v(0, -0.012, -0.005)), true)).toBe(true)
+    expect(mine.flight.active).toBe(true)
+    for (let i = 0; i < 45; i++) mine.update(0.02, head)
     expect(mine.nodes[0]!.hp).toBe(2)
 
-    // 2) Crisp trigger tap (press & release quickly while aimed).
-    mine.sampleSwing(0.016, ray, head, true, true)
-    expect(mine.sampleSwing(0.016, ray, head, false, true)).toBe(true)
-    mine.update(0.3)
-    expect(mine.nodes[0]!.hp).toBe(1)
-
-    // 3) Hold trigger + swing + release -> boomerang throw!
-    mine.refresh()
-    mine.sampleSwing(0.016, ray, head, true, true)
-    mine.sampleSwing(0.016, ray, head.add(v(0, 0, -0.001)), true, true)
-    // Build peak speed below auto-strike cooldown or moderate flick then release.
-    mine.strike(ray, head, 0, false) // trigger cooldown so peak records without immediate strike
-    mine.update(0.25)
-    mine.sampleSwing(0.016, ray, head, true, true)
-    mine.sampleSwing(0.016, ray, head.add(v(0, -0.024, -0.01)), true, true)
+    // 3) Crisp trigger tap (press & release while aimed inside Perfect Catch window) -> launches empowered boomerang (2 dmg -> shatters!)
+    mine.sampleSwing(0.016, ray, head, true)
+    expect(mine.sampleSwing(0.016, ray, head, false)).toBe(true)
     expect(mine.flight.active).toBe(true)
+    for (let i = 0; i < 45; i++) mine.update(0.02, head)
+    expect(mine.nodes[0]!.hp).toBe(0)
+    expect(mine.nodes[0]!.fractured).toBe(true)
   })
 
-  it('extends magnetic grapple immediately on trigger press and pulls nearby gems with proximity aura', () => {
+  it('extends hyper-speed magnetic vortex immediately on trigger press and pulls up to 4 gems at T1', () => {
     const g = new GrapplePulse()
-    g.scatter('prism_quartz', v(0, 1.2, -0.8), v(0, 1.2, 0), v(0, 0, 1), 0.5, 4)
+    g.scatter('prism_quartz', v(0, 1.2, -0.8), v(0, 1.2, 0), v(0, 0, 1), 0.5, 6)
     const hand = v(0, 1.2, 1.4)
-    const ray = new T.Ray(hand, v(0.28, 0, -1).normalize()) // ~15.6° off center
+    const ray = new T.Ray(hand, v(0.22, 0, -1).normalize())
     for (let i = 0; i < 18; i++) g.update(0.016, ray, hand, false, 1)
-    const before = g.loot[0]!.home.distanceTo(hand)
+    const before = g.loot[4]!.home.distanceTo(hand)
     g.update(0.08, ray, hand, true, 1)
-    expect(g.pulling).toBe(1)
-    // Ambient magnetic drift moves remaining unlocked gems closer while trigger is held!
-    const after = g.loot[1]!.home.distanceTo(hand)
+    expect(g.pulling).toBe(4)
+    const after = g.loot[4]!.home.distanceTo(hand)
     expect(after).toBeLessThanOrEqual(before + 0.5)
   })
 
@@ -185,7 +181,7 @@ describe('Playtest ergonomics: free-hand hammer, trigger magnetic beam, and step
     const portals = new StencilPortalRenderer(scene)
     const game = new QuarryPlay(scene, portals)
     expect(game.nextSpatialTarget()).toBe('wall')
-    expect(game.guidance(true).detail).toContain('晨曦')
+    expect(game.guidance(true).detail).toContain('回旋掷锤')
 
     game.engine.registerGemCollected('nebula_amethyst')
     expect(game.nextSpatialTarget()).toBe('desk')
