@@ -231,6 +231,7 @@ export function hammer(level: ToolTier = 1) {
   tip.name = 'Forward crystal'
   root.material.uniforms.uFitting!.value = level - 1
   tip.material.uniforms.uCrystal!.value = level
+  root.frustumCulled = tip.frustumCulled = false
   root.add(tip)
   root.name = 'Crystal hammer T' + level
   return root

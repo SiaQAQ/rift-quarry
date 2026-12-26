@@ -63,7 +63,6 @@ export class QuarryPlay {
   private normal = new T.Vector3()
   private eye = new T.Vector3()
   private direction = new T.Vector3()
-  private side = new T.Vector3()
   private pulse = 0
   private pendingHit = -1
   private breaking = false
@@ -86,12 +85,6 @@ export class QuarryPlay {
   private badge = false
   private starGateAimed = false
   private closeToRim = false
-  // Environmental light body-motion hazard state (crystal mist sweep / shaft shockwave ring).
-  private hazardKind: 'none' | 'mist_sweep' | 'shockwave_ring' = 'none'
-  private hazardStage: 'idle' | 'warning' | 'active' = 'idle'
-  private hazardCooldown = 14
-  private hazardTimer = 0
-  private hazardResolved = false
   onWorld: (() => void) | null = null
   onEnterCathedral: (() => void) | null = null
 
@@ -367,31 +360,6 @@ export class QuarryPlay {
         control: xr ? '松开左侧握键收回宝石' : '松开 V 收回宝石',
         next,
       }
-    if (this.hazardStage !== 'idle') {
-      const mist = this.hazardKind === 'mist_sweep'
-      return {
-        headline: mist
-          ? '⚠ 晶雾横扫来袭！立刻低头下蹲闪避！'
-          : '⚠ 深井星尘冲击波！立刻原地轻跳跃过！',
-        detail: '成功闪避触发 0.8s 灵感充能 · 下一锤暴击并触发二连弹跳！',
-        control: this.seatedMode
-          ? xr
-            ? mist
-              ? '坐姿模式：按右 B / 摇杆下推下蹲'
-              : '坐姿模式：按右 A / 摇杆上推轻跳'
-            : mist
-              ? '按住 C 键下蹲躲避'
-              : '按 Shift 键轻跳跃过'
-          : xr
-            ? mist
-              ? '真实低头下蹲（Y 键可切坐姿模式）'
-              : '原地轻跳 ≥14cm（Y 键可切坐姿模式）'
-            : mist
-              ? '按住 C 键下蹲躲避'
-              : '按 Shift 键轻跳跃过',
-        next,
-      }
-    }
     if (this.tide.isWarning) {
       const sec = Math.max(1, Math.ceil(this.tide.countdownSeconds))
       return {
@@ -462,7 +430,7 @@ export class QuarryPlay {
           headline: this.engine.canOpenSurface('floor')
             ? '在脚下画一个圈 · 开启雾霭深井开采【极光海绿晶】'
             : '当前尚未解锁深井 · 先在【1 墙面】采集【星云紫晶】',
-          detail: '深井含定时明暗潮汐与星尘冲击波，掷锤采【极光海绿晶】升级二阶工具',
+          detail: '深井含定时明暗潮汐与潮汐闪现矿，掷锤采【极光海绿晶】升级二阶工具',
           control: '按住左键画圈 · 点击/F掷锤 · 右键/E极速涡流',
           next,
         }
@@ -486,7 +454,7 @@ export class QuarryPlay {
             : xr
               ? '第二幕：低头看脚下绿光环 · 按住右握键画圈开启雾霭深井！'
               : '第二幕：按 3 低头在地面画圈，开启雾霭深井开采【极光海绿晶】！',
-          detail: '桌面画圈 = 星阵罗盘导航；地面画圈 = 雾霭深井（含定时潮汐与轻跳冲击波）',
+          detail: '桌面画圈 = 星阵罗盘导航；地面画圈 = 雾霭深井（含定时明暗潮汐）',
           control: xr ? '对准提示光环按住右握键画圈' : '点击顶部【2 桌面】或【3 深井】并拖圈',
           next,
         }
@@ -628,8 +596,8 @@ export class QuarryPlay {
         headline: xr
           ? '第二幕深井：向下轻甩回旋锤采【极光海绿晶】· 留意明暗潮汐'
           : '第二幕深井：瞄准【极光海绿晶】点击/F 掷锤 · 留意明暗潮汐',
-        detail: '深井周期触发明暗潮汐（提前3s预警）与星尘冲击波（轻跳跃过触发暴击）',
-        control: xr ? '右扳机按住轻甩掷锤 · 左扳机极速涡流 · 轻跳躲冲击波' : '点击/F甩锤 · E极速涡流 · Shift轻跳',
+        detail: '深井周期触发明暗潮汐（提前 3s 边缘预警），翻相瞬间可抢敲潮汐闪现矿',
+        control: xr ? '右扳机按住轻甩掷锤 · 左扳机极速涡流 · X 随时切相' : '点击/F甩锤 · E极速涡流 · B 切相',
         next: 'floor',
       }
     if (this.mine.empty)
@@ -740,11 +708,6 @@ export class QuarryPlay {
     this.swarm.setLightPhase(initialPhase)
     this.invasion = isDome
     this.ready = false
-    this.hazardKind = 'none'
-    this.hazardStage = 'idle'
-    this.hazardCooldown = isShaft ? 11 : 15
-    this.hazardTimer = 0
-    this.hazardResolved = false
   }
 
   opened(surface: SurfaceKind, eye: T.Vector3) {
@@ -816,10 +779,6 @@ export class QuarryPlay {
     this.portals.setTideWarning(0)
     this.invasion = this.awaitingWall = this.closeToRim = this.ready = this.starGateAimed = this.prevReel = false
     this.charge = this.lens = this.pulse = this.expiry = this.swing = this.beamReach = this.beamPower = 0
-    this.hazardKind = 'none'
-    this.hazardStage = 'idle'
-    this.hazardTimer = 0
-    this.hazardResolved = false
     this.pendingHit = -1
     this.breaking = false
   }
@@ -844,127 +803,29 @@ export class QuarryPlay {
     this.effects.launch()
   }
 
-  /** 手动触发一次洞穴晶雾横扫或深井星尘冲击波（供测试与进阶节奏演出） */
-  triggerHazard(kind: 'mist_sweep' | 'shockwave_ring') {
-    this.hazardKind = kind
-    this.hazardStage = 'warning'
-    this.hazardTimer = 0
-    this.hazardResolved = false
-    this.feedback.playTideWarning(2)
-  }
-
-  private updateHazards(dt: number, portal: ReturnType<StencilPortalRenderer['getActiveCavePortal']>) {
-    this.effects.hazardMode = 0
-    this.effects.hazardAlpha = 0
-    if (!portal || !this.ready || portal.surfaceKind === 'ceiling') {
-      this.hazardStage = 'idle'
-      return
-    }
-    if (this.hazardStage === 'idle') {
-      this.hazardCooldown -= dt
-      if (this.hazardCooldown <= 0) {
-        this.hazardKind = portal.surfaceKind === 'floor' ? 'shockwave_ring' : 'mist_sweep'
-        this.hazardStage = 'warning'
-        this.hazardTimer = 0
-        this.hazardResolved = false
-        this.hazardCooldown = portal.surfaceKind === 'floor' ? 14 : 17
-        this.feedback.playTideWarning(2)
-      }
-      return
-    }
-    this.hazardTimer += dt
-    if (this.hazardStage === 'warning') {
-      // 1.5s unmistakable coral-gold telegraph before the mist sweep / shockwave ring passes!
-      const u = Math.min(1, this.hazardTimer / 1.5)
-      this.effects.hazardAlpha = 0.42 + 0.36 * Math.sin(this.hazardTimer * 12)
-      if (this.hazardKind === 'mist_sweep') {
-        this.effects.hazardMode = 1
-        this.side.set(this.mine.normal.z, 0, -this.mine.normal.x)
-        if (this.side.lengthSq() < 0.001) this.side.set(1, 0, 0)
-        this.side.normalize()
-        const span = Math.max(0.85, portal.radius * 0.92)
-        const hY = this.eye.y - 0.06
-        this.effects.hazardA.copy(this.mine.center).addScaledVector(this.side, -span)
-        this.effects.hazardA.y = hY
-        this.effects.hazardB.copy(this.mine.center).addScaledVector(this.side, span)
-        this.effects.hazardB.y = hY
-      } else {
-        this.effects.hazardMode = 2
-        this.effects.hazardCenter.copy(this.mine.center)
-        this.effects.hazardCenter.y += 0.14
-        this.effects.hazardRadius = portal.radius * (0.45 + 0.35 * u)
-      }
-      if (this.hazardTimer >= 1.5) {
-        this.hazardStage = 'active'
-        this.hazardTimer = 0
-      }
-      return
-    }
-    // Active sweep/ring pass (~0.95s)
-    const p = Math.min(1, this.hazardTimer / 0.95)
-    this.effects.hazardAlpha = (1 - p * 0.6) * 0.92
-    if (this.hazardKind === 'mist_sweep') {
-      this.effects.hazardMode = 1
-      this.side.set(this.mine.normal.z, 0, -this.mine.normal.x)
-      if (this.side.lengthSq() < 0.001) this.side.set(1, 0, 0)
-      this.side.normalize()
-      const span = Math.max(0.95, portal.radius)
-      const advance = p * 2.2
-      const hY = this.eye.y - 0.06
-      this.effects.hazardA
-        .copy(this.mine.center)
-        .addScaledVector(this.mine.normal, advance)
-        .addScaledVector(this.side, -span)
-      this.effects.hazardA.y = hY
-      this.effects.hazardB
-        .copy(this.mine.center)
-        .addScaledVector(this.mine.normal, advance)
-        .addScaledVector(this.side, span)
-      this.effects.hazardB.y = hY
-    } else {
-      this.effects.hazardMode = 2
-      this.effects.hazardCenter.copy(this.mine.center)
-      this.effects.hazardCenter.y += 0.22
-      this.effects.hazardRadius = portal.radius * (0.75 + p * 1.45)
-    }
-    if (!this.hazardResolved && p >= 0.56) {
-      this.hazardResolved = true
-      if (this.hazardKind === 'mist_sweep') {
-        if (this.motion.isDucking) this.onDodgeSuccess('低头下蹲')
-        else {
-          this.feedback.playArmorBounce()
-          this.message('被晶雾轻扫 · 下次低头下蹲（或按 C / 右B）触发暴击充能！', 2.8)
-        }
-      } else {
-        if (this.motion.isHopping) this.onDodgeSuccess('原地轻跳')
-        else {
-          this.feedback.playArmorBounce()
-          this.message('被冲击波轻震 · 原地轻跳（或按 Shift / 右A）可跃过并触发暴击！', 2.8)
-        }
-      }
-    }
-    if (p >= 1) {
-      this.hazardStage = 'idle'
-      this.hazardTimer = 0
-    }
-  }
-
   manual(ray: T.Ray, assist: boolean, thrown = true, charged = false) {
-    if (!this.ready) return false
     const perfect = this.mine.perfectCatchTimer > 0
     if (this.onCustomThrow(ray, this.hammer, charged, perfect)) return true
-    const index = this.mine.aim(ray, assist)
-    if (index < 0) {
-      if (assist) this.message('把准星移到洞内的矿簇上再甩锤掷出', 1.5)
-      return false
+    if (this.ready) {
+      const index = this.mine.aim(ray, assist)
+      if (index >= 0) {
+        const dodgeCrit = this.motion.consumeDodgeCrit()
+        const ok = this.mine.strike(ray, this.hammer, index, thrown, charged, dodgeCrit)
+        if (ok) {
+          this.launch()
+          return true
+        }
+        if (this.mine.grapple.available < 5) {
+          this.message('场上宝石已满，先用左手极速涡流吸回宝石', 1.8)
+          return false
+        }
+      }
     }
-    const dodgeCrit = this.motion.consumeDodgeCrit()
-    const ok = this.mine.strike(ray, this.hammer, index, thrown, charged, dodgeCrit)
-    if (ok) this.launch()
-    else if (this.mine.grapple.available < 5) this.message('场上宝石已满，先用左手极速涡流吸回宝石', 1.8)
-    else if (this.target.subVectors(ray.origin, this.mine.center).dot(this.mine.normal) > 7.2)
-      this.message('离洞口稍远，靠近一点再掷出回旋锤', 1.6)
-    return ok
+    if (this.mine.launchFreeFlight(ray, this.hammer, charged)) {
+      this.launch()
+      return true
+    }
+    return false
   }
 
   private connect(left: Hand, ray: T.Ray | null, held: boolean, dt: number) {
@@ -1091,7 +952,7 @@ export class QuarryPlay {
       }
     } else this.ready = false
 
-    // Update Body Motion Detector (Duck / Side Lean / Hop / Blind-Spot Peek)
+    // Update Body Motion Detector (Side Lean Orb Dodge / Blind-Spot Peek / Seated Mode)
     this.motion.update(
       dt,
       this.eye,
@@ -1114,9 +975,6 @@ export class QuarryPlay {
       this.portals.setTideWarning(0)
     }
 
-    // Update Environmental Hazards (crystal mist sweep / shaft shockwave ring)
-    this.updateHazards(dt, portal)
-
     left.root.updateWorldMatrix(true, true)
     right.root.updateWorldMatrix(true, true)
     this.hammer.fromArray(HAMMER_TIP).applyMatrix4(right.root.matrixWorld)
@@ -1133,7 +991,8 @@ export class QuarryPlay {
       !this.badge &&
       this.target.subVectors(r.origin, this.mine.center).dot(this.mine.normal) < MIN_WALL_DISTANCE
 
-    if (this.ready && r && !this.badge) {
+    // Always allow right-hand boomerang throw anywhere (in open room, at ores, or at critters/orbs)!
+    if (r && !this.badge) {
       const dodgeReady = this.motion.hasDodgeCrit
       if (this.mine.sampleSwing(dt, r, this.hammer, trigger, dodgeReady)) {
         if (dodgeReady) this.motion.consumeDodgeCrit()

@@ -131,6 +131,7 @@ export class ResonanceMining {
   private cursor = 0
   private last = new T.Vector3()
   private delta = new T.Vector3()
+  private freeTarget = new T.Vector3()
   private sampling = false
   private armed = true
   private locked = -1
@@ -369,14 +370,14 @@ export class ResonanceMining {
       }
     }
 
-    // Trigger release: launch charged armor-piercing throw, release-flick throw, or crisp tap throw.
+    // Trigger release: ALWAYS launch if not already thrown while held (zero dead zone!).
+    // Holding >= 0.4s upgrades to a Charged Armor-Piercing Throw; otherwise a crisp Boomerang Throw.
     if (released) {
       const charged = this.charge >= 1
-      const quickThrow = !this.thrownWhileHeld && this.recentPeak >= 0.34
-      const quickTap = !this.thrownWhileHeld && this.holdTime < 0.28
+      const shouldThrow = !this.thrownWhileHeld
       this.charge = 0
       this.gripping = false
-      if (charged || quickThrow || quickTap) {
+      if (shouldThrow) {
         const perfect = this.perfectCatchTimer > 0
         if (this.onCustomThrow?.(ray, head, charged, perfect)) {
           this.armed = false
@@ -389,23 +390,28 @@ export class ResonanceMining {
           this.recentPeak = 0
           return true
         }
+        if (this.launchFreeFlight(ray, head, charged)) {
+          this.armed = false
+          this.recentPeak = 0
+          return true
+        }
       }
       return false
     }
 
-    if (!this.sampling || movement > 0.16) {
+    if (!this.sampling || movement > 0.24) {
       this.sampling = true
       return false
     }
     const speed = movement / dt
     if (speed < 0.26 || (this.cooldown <= 0 && forward < -movement * 0.2 && down < 0)) this.armed = true
-    if (speed > 9.0) return false
+    if (speed > 15.0) return false
 
-    // Light outward flick in ANY forward, diagonal, or downward direction.
+    // Light outward flick in ANY forward, diagonal, sideways, or downward direction (ignore only pure pull-back).
     const deliberate =
-      forward >= movement * 0.1 ||
-      down >= movement * 0.18 ||
-      (speed >= LIGHT_FLICK_SPEED * 1.08 && forward > -movement * 0.3)
+      forward >= movement * 0.06 ||
+      down >= movement * 0.14 ||
+      (speed >= LIGHT_FLICK_SPEED && forward > -movement * 0.35)
 
     if (deliberate && speed > this.recentPeak) {
       this.recentPeak = speed
@@ -424,15 +430,33 @@ export class ResonanceMining {
 
     const index = this.grace > 0 ? this.locked : aimed >= 0 ? aimed : this.aim(ray, true)
     const target = this.nodes[index]
-    if (!target || target.fractured) return false
+    if (target && !target.fractured) {
+      const ok = this.strike(ray, head, index, true, charged, dodgeCrit)
+      if (ok) {
+        this.armed = false
+        this.charge = 0
+        this.thrownWhileHeld = true
+        return true
+      }
+    }
 
-    const ok = this.strike(ray, head, index, true, charged, dodgeCrit)
-    if (ok) {
+    // Even when aiming into open air, empty room, or cleared rock, physically throw & boomerang back!
+    const okFree = this.launchFreeFlight(ray, head, charged)
+    if (okFree) {
       this.armed = false
       this.charge = 0
       this.thrownWhileHeld = true
     }
-    return ok
+    return okFree
+  }
+
+  /**
+   * 发射空地/自由方向物理回旋飞锤：无论是否在洞口或瞄准矿脉，锤子都会丝滑脱手飞出并旋回右手。
+   */
+  launchFreeFlight(ray: T.Ray, from: T.Vector3, charged = false) {
+    if (this.cooldown > 0 || this.flight.active) return false
+    ray.at(charged ? 3.2 : 2.6, this.freeTarget)
+    return this.launchCustomFlight(from, this.freeTarget, charged, false, true)
   }
 
   /**

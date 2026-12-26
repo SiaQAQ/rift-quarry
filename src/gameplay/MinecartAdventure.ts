@@ -4,6 +4,7 @@ import { buildCrystalCathedral, comfortOverlay, minecartCockpit } from '../asset
 import { critters } from '../assets/Critters'
 import { HAMMER_TIP, type hands } from '../assets/Equipment'
 import { MinecartTrackController } from './MinecartTrackController'
+import { BoomerangThrow } from './BoomerangThrow'
 import { Ink } from './ImpactBatch'
 import type { QuarryPlay } from './QuarryPlay'
 import type { RideGuideSource } from '../core/PerfBudgetHUD'
@@ -42,6 +43,7 @@ export class MinecartAdventure {
   readonly overlay = comfortOverlay()
   readonly cartPosition = new T.Vector3()
   readonly cartQuaternion = new T.Quaternion()
+  readonly flight = new BoomerangThrow()
   phase: RidePhase = 'idle'
   progress = 0
   vignette = 0
@@ -54,8 +56,10 @@ export class MinecartAdventure {
   private strikeCooldown = 0
   private swing = 0
   private lastHand = new T.Vector3()
+  private localHand = new T.Vector3()
   private handSampled = false
   private prevTrigger = false
+  private thrownWhileHeld = false
   private prevPull = false
   private escort = Array.from({ length: BAT_COUNT }, () => new EscortBat())
   private shots = Array.from({ length: SHOT_COUNT }, () => new RideShot())
@@ -67,6 +71,7 @@ export class MinecartAdventure {
   private forward = new T.Vector3()
   private muzzle = new T.Vector3()
   private hammerPos = new T.Vector3()
+  private flightTarget = new T.Vector3()
   private beamTip = new T.Vector3()
   private guideOut: { active: boolean; headline: string; detail: string; control: string } = {
     active: false,
@@ -117,7 +122,8 @@ export class MinecartAdventure {
     this.moonstoneHp = 2
     this.rideGems = 0
     this.pulseCooldown = this.strikeCooldown = this.swing = 0
-    this.handSampled = this.prevTrigger = this.prevPull = false
+    this.handSampled = this.prevTrigger = this.thrownWhileHeld = this.prevPull = false
+    this.flight.reset()
     this.track.startRun(this.game.engine.getState().comfortSpeed)
     this.resetWorldEntities()
     this.game.feedback.playPortalOpen('wall')
@@ -128,6 +134,7 @@ export class MinecartAdventure {
     if (this.phase === 'idle') return
     this.phase = 'idle'
     this.swapped = false
+    this.flight.reset()
     this.world.root.visible = false
     this.cockpit.visible = false
     this.bats.visible = false
@@ -200,16 +207,16 @@ export class MinecartAdventure {
       const pct = Math.round(this.progress * 100)
       this.guideOut.headline =
         pct < 30
-          ? '晶窟矿车启程！挥动右手敲碎沿途巨晶，左手磁吸宝石雨 (' + pct + '%)'
+          ? '晶窟矿车启程！按住右扳机轻甩掷出回旋锤碎巨晶，左手磁吸宝石雨 (' + pct + '%)'
           : pct < 70
-            ? '穿越天窗大峡谷！左手脉冲点射伴飞水晶蝙蝠 (' + pct + '%)'
-            : '地心圣殿祭坛就在前方！继续狂吸满天宝石雨 (' + pct + '%)'
-      this.guideOut.detail = '本趟已收集 ' + this.rideGems + ' 颗珍稀晶粒 · 右敲巨晶 / 左打晶蝠并磁吸'
-      this.guideOut.control = '轻挥/点击敲巨晶 · 按住左扳机/E 射击并磁吸 · C 切换慢速'
+            ? '穿越天窗大峡谷！右甩回旋锤 / 左脉冲点射伴飞水晶蝙蝠 (' + pct + '%)'
+            : '地心圣殿祭坛就在前方！继续掷锤狂吸满天宝石雨 (' + pct + '%)'
+      this.guideOut.detail = '本趟已收集 ' + this.rideGems + ' 颗珍稀晶粒 · 右甩锤碎巨晶 / 左打晶蝠并磁吸'
+      this.guideOut.control = '右扳机轻甩/松开掷锤 · 左扳机/E 射击并磁吸 · X/C 切换慢速'
     } else if (this.phase === 'altar') {
-      this.guideOut.headline = '终局时刻！高举右手晶锤，敲响悬空的【地心月光主晶】！'
+      this.guideOut.headline = '终局时刻！轻甩右手回旋晶锤，击响悬空的【地心月光主晶】！'
       this.guideOut.detail = '还差 ' + this.moonstoneHp + ' 击即可唤醒地心极光、迎来圆满通关！'
-      this.guideOut.control = '挥锤 / 扣右扳机 / 点击画面或按空格敲击月光主晶'
+      this.guideOut.control = '右扳机轻甩/松开掷锤 · 桌面点击或按 F/空格 掷向月光主晶'
     } else if (this.phase === 'celebrating' || this.phase === 'exiting') {
       this.guideOut.headline = '★ 地心月光主晶已唤醒！极光正带你返回温暖的现实房间…'
       this.guideOut.detail = '你的现实桌面将落成「6 大主角宝石永久典藏展台」'
@@ -254,13 +261,14 @@ export class MinecartAdventure {
   manualStrike(ray: T.Ray) {
     if (this.phase === 'altar') return this.hitMoonstone()
     if (this.phase !== 'riding') return false
-    return this.tryStrikeCrystal(ray)
+    return this.throwAt(ray)
   }
 
   private hitMoonstone() {
     if (this.strikeCooldown > 0 || this.phase !== 'altar') return false
     this.strikeCooldown = 0.24
     this.swing = 1
+    this.flight.launch(this.hammerPos, this.world.altarCenter, null, 1.35, true, false, false)
     this.moonstoneHp--
     this.game.feedback.playStrike(4 - this.moonstoneHp, this.moonstoneHp <= 0, 'right')
     this.game.effects.launch()
@@ -280,6 +288,49 @@ export class MinecartAdventure {
         false,
       )
     }
+    return true
+  }
+
+  private throwAt(ray: T.Ray) {
+    if (this.strikeCooldown > 0 || this.flight.active) return false
+    if (this.tryStrikeCrystal(ray)) return true
+    // Also allow throwing the boomerang directly at escort crystal bats!
+    let bestBat: EscortBat | null = null
+    let bestScore = 0.72
+    for (let i = 0; i < this.escort.length; i++) {
+      const b = this.escort[i]!
+      if (!b.alive) continue
+      this.tmp.subVectors(b.world, ray.origin).normalize()
+      const align = this.tmp.dot(ray.direction)
+      if (align > bestScore) {
+        bestScore = align
+        bestBat = b
+      }
+    }
+    if (bestBat) {
+      this.strikeCooldown = 0.22
+      this.swing = 1
+      this.flight.launch(this.hammerPos, bestBat.world, null, 1.45, false, false, false)
+      this.game.effects.launch()
+      bestBat.hp = 0
+      bestBat.alive = false
+      bestBat.respawn = 5.5
+      this.game.feedback.playStrike(4, true, 'right')
+      this.game.effects.collect(bestBat.world, true)
+      this.tmp.copy(this.cartPosition).addScaledVector(this.forward, 2.0)
+      this.tmp.y += 1.2
+      this.dir.subVectors(this.tmp, bestBat.world).normalize()
+      this.game.mine.grapple.scatter('star_sapphire', bestBat.world, this.tmp, this.dir, 0.65, 2, false)
+      this.rideGems += 2
+      return true
+    }
+    // Open-air throw in the cathedral: always physically spin out and return!
+    this.strikeCooldown = 0.22
+    this.swing = 1
+    ray.at(3.4, this.flightTarget)
+    this.flight.launch(this.hammerPos, this.flightTarget, null, 1.3, false, false, false)
+    this.game.effects.launch()
+    this.game.feedback.pulseSwing()
     return true
   }
 
@@ -304,6 +355,7 @@ export class MinecartAdventure {
     if (best < 0) return false
     this.strikeCooldown = 0.22
     this.swing = 1
+    this.flight.launch(this.hammerPos, this.world.sites[best]!.world, null, 1.45, false, false, false)
     this.game.effects.launch()
     return this.shatterCrystal(best)
   }
@@ -537,19 +589,35 @@ export class MinecartAdventure {
     this.muzzle.set(0, 0.146, 0).applyMatrix4(left.tool.matrixWorld)
     this.hammerPos.fromArray(HAMMER_TIP).applyMatrix4(right.root.matrixWorld)
 
-    // VR right-hand natural swing or trigger tap hits passing crystals or the Heart Moonstone!
+    // VR right-hand hold-trigger flick or trigger release physically throws the boomerang hammer!
+    // Measure cart-relative local hand motion so the minecart's 6-8 m/s travel velocity never skews flick detection.
     if (xr && r) {
-      const moved = this.handSampled ? this.tmp.subVectors(this.hammerPos, this.lastHand).length() : 0
-      this.lastHand.copy(this.hammerPos)
+      this.localHand
+        .fromArray(HAMMER_TIP)
+        .multiply(right.root.scale)
+        .applyQuaternion(right.root.quaternion)
+        .add(right.root.position)
+      const moved = this.handSampled ? this.tmp.subVectors(this.localHand, this.lastHand).length() : 0
+      this.lastHand.copy(this.localHand)
       this.handSampled = true
       const speed = dt > 0.0001 ? moved / dt : 0
       const justPressed = trigger && !this.prevTrigger
+      const released = !trigger && this.prevTrigger
       this.prevTrigger = trigger
-      if (justPressed || (speed > 0.45 && speed < 8.5)) {
-        if (this.phase === 'altar') this.hitMoonstone()
-        else if (this.phase === 'riding') this.tryStrikeCrystal(r)
+      if (justPressed) this.thrownWhileHeld = false
+      const flicked = trigger && !this.thrownWhileHeld && speed >= 0.48 && speed < 15.0 && moved <= 0.24
+      const releaseThrow = released && !this.thrownWhileHeld
+      if (flicked || releaseThrow) {
+        let threw = false
+        if (this.phase === 'altar') threw = this.hitMoonstone()
+        else if (this.phase === 'riding') threw = this.throwAt(r)
+        if (threw && flicked) this.thrownWhileHeld = true
       }
     }
+
+    this.flight.update(dt, this.hammerPos)
+    if (this.flight.justCaught) this.game.feedback.playCatch(0)
+    this.flight.pose(right.tool, right.root)
 
     // Left trigger shoots homing pulses at escort bats / crystals AND vacuums showering gems!
     if (pull && l && this.phase === 'riding') this.tryPulseShot(l)
@@ -560,10 +628,10 @@ export class MinecartAdventure {
     g.update(dt, l, this.muzzle, pull || this.phase === 'celebrating', 2, r)
     this.updateRibbon(left, l, pull)
 
-    // Render pulse shots and altar target marker into shared ImpactBatch (0 extra draws!).
+    // Render pulse shots, flying boomerang glow, and altar target marker into shared ImpactBatch (0 extra draws!).
     const fx = this.game.effects
     fx.muzzle.copy(this.muzzle)
-    fx.tip.copy(this.hammerPos)
+    fx.tip.copy(this.flight.active ? this.flight.current : this.hammerPos)
     fx.aimEnabled = false
     fx.showPointer = false
     fx.beamStrength = pull && l ? 0.9 : 0
@@ -573,8 +641,13 @@ export class MinecartAdventure {
     if (fx.showBeacon) fx.guideBeacon.copy(this.world.moonstone.position)
     fx.update(dt, t, this.game.mine)
 
-    // Append active minecart pulse bolts onto ImpactBatch.
+    // Append active minecart pulse bolts and boomerang flight trail onto ImpactBatch.
     let drewShot = false
+    if (this.flight.active) {
+      fx.ink.add(Ink.arc, this.flight.current, 0.14, 1.15, t, 0.025, 1.32)
+      fx.ink.add(Ink.trail, this.hammerPos, 0.024, 0.72, t, 0, 1, this.flight.current)
+      drewShot = true
+    }
     for (let i = 0; i < this.shots.length; i++) {
       const s = this.shots[i]!
       if (!s.active) continue

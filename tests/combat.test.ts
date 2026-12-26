@@ -91,7 +91,11 @@ describe('Mineral progression and boomerang flight', () => {
     mine.sampleSwing(0.09, miss, head, true)
     expect(mine.charge).toBe(1)
     for (let i = 0; i < 5; i++) mine.sampleSwing(0.08, miss, head, true)
-    expect(mine.sampleSwing(0.014, miss, head.add(v(0, -0.031)), true)).toBe(false)
+    // Losing ore lock still lets the player throw an open-air boomerang without hitting the lost ore!
+    expect(mine.sampleSwing(0.014, miss, head.add(v(0, -0.031)), true)).toBe(true)
+    expect(mine.flight.active).toBe(true)
+    mine.update(0.8, head)
+    expect(mine.nodes[0]!.hp).toBe(4)
   })
   it('uses the transformed tip throughout a throw with a moving, scaled and rotating hand', () => {
     const hand = hands('right'),

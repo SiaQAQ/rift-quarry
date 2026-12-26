@@ -91,7 +91,7 @@ export class PerfBudgetHUD {
         : game?.guidance(true) ?? {
             headline: '按住右握键，在身前画一圈',
             detail: '画圈打开裂隙进入晶窟',
-            control: '右握画圈 · 轻挥敲矿 · 左扳机吸宝',
+            control: '右握画圈 · 右扳机轻甩掷锤 · 左扳机吸宝',
           }
     const keys = state?.keystonesUnlocked.length ?? 0
     const moon = state?.minecartCompleted ? '★' : '☆'

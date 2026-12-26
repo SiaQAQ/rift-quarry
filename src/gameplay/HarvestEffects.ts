@@ -72,9 +72,6 @@ export class HarvestEffects {
   readonly pointer = new T.Vector3()
   readonly beamEnd = new T.Vector3()
   readonly guideBeacon = new T.Vector3()
-  readonly hazardA = new T.Vector3()
-  readonly hazardB = new T.Vector3()
-  readonly hazardCenter = new T.Vector3()
   beamStrength = 0
   beamPulling = false
   showBeacon = false
@@ -83,9 +80,6 @@ export class HarvestEffects {
   charge = 0
   perfectCatchGlow = 0
   dodgeInspireGlow = 0
-  hazardMode: 0 | 1 | 2 = 0 // 0=none, 1=mist_sweep, 2=shockwave_ring
-  hazardRadius = 0.4
-  hazardAlpha = 0
   private trail = Array.from({ length: 9 }, () => new T.Vector3())
   private cursor = 0
   private samples = 0
@@ -185,9 +179,7 @@ export class HarvestEffects {
       this.beamStrength =
       this.perfectCatchGlow =
       this.dodgeInspireGlow =
-      this.hazardAlpha =
         0
-    this.hazardMode = 0
     this.beamPulling = this.showBeacon = false
     this.pool.visible = this.wave.visible = this.sparkle.visible = false
   }
@@ -322,13 +314,6 @@ export class HarvestEffects {
     if (this.retreat > 0)
       fx.add(Ink.absorb, this.muzzle, 0.025 + 0.089 * this.retreat, Math.min(1, this.retreat * 2), time)
 
-    // Environmental Body-Motion Hazards (crystal mist horizontal sweep / deep-shaft shockwave ring).
-    if (this.hazardMode === 1 && this.hazardAlpha > 0.01) {
-      fx.add(Ink.hazard, this.hazardA, 0.11, this.hazardAlpha, time, 0.016, 1, this.hazardB)
-    } else if (this.hazardMode === 2 && this.hazardAlpha > 0.01) {
-      fx.add(Ink.hazard, this.hazardCenter, this.hazardRadius, this.hazardAlpha, 12, 0.018)
-    }
-
     for (let i = 0; i < mine.waves.length; i++) {
       const w = mine.waves[i]!
       if (w.index < 0) continue
@@ -363,7 +348,7 @@ export class HarvestEffects {
     this.cursor = (this.cursor + 1) % this.trail.length
     this.samples = Math.min(this.trail.length, this.samples + 1)
     this.swing = Math.max(0, this.swing - dt * 1.79)
-    if (this.aimEnabled && (this.swing > 0 || mine.flight.active)) {
+    if (mine.flight.active || (this.aimEnabled && this.swing > 0)) {
       const power = mine.flight.active ? (mine.flight.charged || mine.flight.perfectCatch ? 1 : 0.92) : Math.min(1, this.swing * 2)
       fx.add(Ink.arc, this.tip, 0.122, power * 1.23, time, 0.025, 1.32)
       let recent = p

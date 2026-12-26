@@ -6,6 +6,7 @@ import { BodyMotionDetector } from '../src/gameplay/BodyMotionDetector'
 import { LightPhaseTide } from '../src/gameplay/LightPhaseTide'
 import { CritterSwarm } from '../src/gameplay/CritterSwarm'
 import { QuarryPlay } from '../src/gameplay/QuarryPlay'
+import { MinecartAdventure } from '../src/gameplay/MinecartAdventure'
 import { StencilPortalRenderer } from '../src/spatial/StencilPortalRenderer'
 import { nodePhases, nodeStates } from '../src/shaders/HeroCrystalShader'
 import { hands } from '../src/assets/Equipment'
@@ -244,7 +245,51 @@ describe('V2 Phase 1 · Dual-phase ores, critter shields, orb parry, and timed l
   })
 })
 
-describe('V2 Phase 1 · BodyMotionDetector, hazards, blind-spot peek, and persisted Seated Mode', () => {
+describe('V2 Phase 1 · Universal open-air & minecart boomerang throw, BodyMotionDetector, peek, and Seated Mode', () => {
+  it('launches physical boomerang anywhere (empty room, fast 11 m/s flick, 0.33s mid-hold release, and minecart)', () => {
+    const scene = new T.Scene()
+    const portals = new StencilPortalRenderer(scene)
+    const game = new QuarryPlay(scene, portals)
+    const left = hands('left'),
+      right = hands('right')
+    const cam = new T.PerspectiveCamera()
+    cam.position.set(0, 1.5, 0.8)
+    cam.updateMatrixWorld()
+    const openRay = new T.Ray(v(0.25, 1.3, 0.3), v(0, 0, -1))
+
+    // 1) Even with NO portal open in the room, holding right trigger + crisp 11 m/s wrist flick throws the hammer!
+    right.root.position.set(0.25, 1.3, 0.3)
+    game.update(0.016, 0.05, left, right, openRay, openRay, false, false, true, 0, cam)
+    right.root.position.set(0.25, 1.3, 0.3 - 0.175) // 0.175m / 0.016s = 10.9 m/s crisp real-life wrist flick!
+    game.update(0.016, 0.066, left, right, openRay, openRay, false, false, true, 0, cam)
+    expect(game.mine.flight.active).toBe(true)
+    for (let i = 0; i < 45; i++) game.update(0.02, 0.1 + i * 0.02, left, right, openRay, openRay, false, false, false, 0, cam)
+    expect(game.mine.flight.active).toBe(false)
+
+    // 2) Holding right trigger for 0.33s (previously dead zone between 0.28s and 0.40s!) and releasing STILL throws cleanly!
+    right.root.position.set(0.25, 1.3, 0.3)
+    for (let i = 0; i < 20; i++) game.update(0.0165, 1.1 + i * 0.0165, left, right, openRay, openRay, false, false, true, 0, cam)
+    game.update(0.0165, 1.5, left, right, openRay, openRay, false, false, false, 0, cam)
+    expect(game.mine.flight.active).toBe(true)
+    for (let i = 0; i < 45; i++) game.update(0.02, 1.6 + i * 0.02, left, right, openRay, openRay, false, false, false, 0, cam)
+    expect(game.mine.flight.active).toBe(false)
+
+    // 3) Inside Act 4 Minecart Cathedral, releasing right trigger physically detaches & boomerangs the hammer!
+    game.engine.registerGemCollected('nebula_amethyst')
+    game.engine.registerGemCollected('aurora_emerald')
+    game.engine.registerGemCollected('star_sapphire')
+    const ride = new MinecartAdventure(scene, game)
+    expect(ride.start()).toBe(true)
+    for (let i = 0; i < 35; i++) ride.update(0.04, 3 + i * 0.04, left, right, openRay, openRay, false, false, true)
+    expect(ride.phase).toBe('riding')
+    ride.update(0.016, 5.0, left, right, openRay, openRay, false, true, true)
+    ride.update(0.016, 5.02, left, right, openRay, openRay, false, false, true)
+    expect(ride.flight.active).toBe(true)
+    for (let i = 0; i < 45; i++) ride.update(0.02, 5.04 + i * 0.02, left, right, openRay, openRay, false, false, true)
+    expect(ride.flight.active).toBe(false)
+    ride.abort()
+  })
+
   it('detects physical duck, side lean, hop (>= 14cm), peek nook, and triggers 0.8s dodge inspiration buff', () => {
     const db = new Map<string, string>()
     const store = {
@@ -301,7 +346,7 @@ describe('V2 Phase 1 · BodyMotionDetector, hazards, blind-spot peek, and persis
     expect(reloaded.hasDodgeCrit).toBe(false)
   })
 
-  it('integrates hazards, peek secret discovery, and phase preservation inside QuarryPlay', () => {
+  it('integrates peek secret discovery and dual-shell phase preservation inside QuarryPlay without mist/shockwave hazards', () => {
     const scene = new T.Scene()
     const portals = new StencilPortalRenderer(scene)
     const game = new QuarryPlay(scene, portals)
@@ -336,18 +381,6 @@ describe('V2 Phase 1 · BodyMotionDetector, hazards, blind-spot peek, and persis
     expect(game.lightPhase).toBe('night')
     expect(game.mine.nodes[4]!.shellIntact).toBe(false)
 
-    // Trigger mist_sweep hazard and dodge with seated duck -> 0.8s Dodge Inspiration Buff!
-    game.triggerHazard('mist_sweep')
-    for (let i = 0; i < 120; i++) {
-      game.update(0.02, 1 + i * 0.02, left, right, r, r, false, false, false, 0, cam, 0, {
-        duck: true,
-        hop: false,
-        lean: 0,
-        peek: false,
-      })
-    }
-    expect(game.motion.snapshot().dodgeCount).toBeGreaterThanOrEqual(1)
-
     // Trigger peek -> discovers blind-spot secret ore!
     for (let i = 0; i < 20; i++) {
       game.update(0.02, 4 + i * 0.02, left, right, r, r, false, false, false, 0, cam, 0, {
@@ -358,5 +391,8 @@ describe('V2 Phase 1 · BodyMotionDetector, hazards, blind-spot peek, and persis
       })
     }
     expect(game.mine.nodes.some((n) => n.isPeekSecret && n.peekDiscovered)).toBe(true)
+    // Verify no mist_sweep / shockwave_ring warning ever interrupts gameplay
+    expect(game.guide(true)).not.toContain('晶雾')
+    expect(game.guide(true)).not.toContain('冲击波')
   })
 })

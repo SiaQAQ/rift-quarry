@@ -390,14 +390,13 @@ export class WebXRSessionManager {
         }
         this.yDown = yBtn
         grab = this.leftGrip || !!buttons?.[1]?.pressed
-        reel = this.pull || !!buttons?.[0]?.pressed
+        reel = this.pull || !!buttons?.[0]?.pressed || (buttons?.[0]?.value ?? 0) > 0.35
         if (this.aim(frame, input, space)) {
           leftTracked = true
           this.leftRay.copy(this.ray)
         }
       } else {
         const drawing = this.source === input
-        swing = !drawing && !this.badgeSource && !this.gateSource && (this.trigger || !!buttons?.[0]?.pressed)
         if (seated && !drawing && !inCathedral) {
           // Quest 3S Seated Mode: Right B / stick down = Duck; Right A / stick up = Hop; stick X = Lean Dodge!
           const aBtn = buttons?.[4]?.pressed ?? false
@@ -428,6 +427,15 @@ export class WebXRSessionManager {
             this.ray.at(1.65, this.stroke.cursor.position)
           }
         }
+        const triggerAnalog =
+          (buttons?.[0]?.value ?? 0) > 0.35 &&
+          !this.game?.portals.beacon.hitsBadge(this.rightRay) &&
+          !this.game?.hitsStarGate(this.rightRay)
+        swing =
+          !drawing &&
+          !this.badgeSource &&
+          !this.gateSource &&
+          (this.trigger || !!buttons?.[0]?.pressed || triggerAnalog)
       }
     }
     if (!tracked) {
