@@ -1,10 +1,13 @@
 import * as T from 'three'
 import { PERF_BUDGETS as limits, type PerfBudgetSnapshot } from '../types/contracts'
 import type { QuarryPlay } from '../gameplay/QuarryPlay'
+import { SKIN_BY_ID } from '../gameplay/CollectionCatalog'
 
 function setText(el: Element, value: string) {
   if (el.textContent !== value) el.textContent = value
 }
+
+const ROMAN = ['Ⅰ', 'Ⅱ', 'Ⅲ', 'Ⅳ'] as const
 
 export function withinBudget(calls: number, triangles: number, active: number, vrMode = false) {
   return vrMode
@@ -85,6 +88,120 @@ export class PerfBudgetHUD {
     const game = this.game,
       state = game?.engine.getState()
     const ride = this.ride?.()
+    g.clearRect(0, 0, 512, 198)
+    g.fillStyle = 'rgba(20,44,52,.90)'
+    g.strokeStyle = 'rgba(255,218,144,.48)'
+    g.lineWidth = 3
+    g.beginPath()
+    g.roundRect(3, 3, 506, 192, 16)
+    g.fill()
+    g.stroke()
+
+    // VR Spatial Codex & Mission Card (toggled via Left Y button)
+    const codexPage = !ride?.active && game ? game.vrCodexPage : 0
+    if (codexPage > 0 && game) {
+      const sum = game.collection.getSummary()
+      const mSnap = game.missions.snapshot()
+      const v2 = game.collection.getState()
+      g.font = 'bold 20px "Microsoft YaHei UI", sans-serif'
+      g.fillStyle = '#ffdf98'
+      const pageTitle =
+        codexPage === 1
+          ? '📋 空间任务志 (1/3) · ' + mSnap.missionId + ' ' + mSnap.title
+          : codexPage === 2
+            ? '📖 探险家藏品志 (2/3) · 矿物与古代遗物'
+            : '⚒ 工坊与收藏室 (3/3) · 晶怪与涂装'
+      g.fillText(pageTitle, 16, 30, 385)
+      g.font = '14px Consolas, monospace'
+      g.fillStyle = ok ? '#8fe6be' : '#ffb985'
+      g.fillText(this.fps + 'fps · ' + this.calls + 'dc', 402, 30, 100)
+      g.fillStyle = 'rgba(255,223,152,.25)'
+      g.fillRect(16, 44, 480, 1.5)
+
+      g.font = '18px "Microsoft YaHei UI", sans-serif'
+      g.fillStyle = '#fffaf0'
+      if (codexPage === 1) {
+        g.fillText(
+          '主目标 (' + mSnap.primaryProgress + '/' + mSnap.primaryTarget + ')：' + mSnap.primaryText,
+          16,
+          76,
+          480,
+        )
+        g.fillStyle = mSnap.bonusDone ? '#8fe6be' : '#f8d994'
+        g.fillText((mSnap.bonusDone ? '★ ' : '☆ ') + mSnap.bonusText, 16, 110, 480)
+        g.fillStyle = '#bfeae5'
+        g.fillText(
+          '战役进度：已通 ' + sum.completedMissions + '/12 关 · 总星 ' + sum.totalStars + '/36 ★',
+          16,
+          144,
+          480,
+        )
+      } else if (codexPage === 2) {
+        g.fillText(
+          '矿物图鉴：' +
+            sum.mineralsDiscovered +
+            '/30 种  |  👑金冠：' +
+            sum.crownCount +
+            '  |  ✦闪光：' +
+            sum.shinyCount,
+          16,
+          76,
+          480,
+        )
+        g.fillStyle = '#f8d994'
+        g.fillText('古代遗物：' + sum.relicsDiscovered + '/12 件（拾取后按住左握 360° 赏玩）', 16, 110, 480)
+        g.fillStyle = '#bfeae5'
+        g.fillText(
+          '展台模式：' + (v2.deskViewMode === 'gallery' ? '3D 私人收藏室' : '探险指挥台') + ' · 矿点 ' + sum.currencyOres,
+          16,
+          144,
+          480,
+        )
+      } else {
+        g.fillText(
+          '工坊等级：飞锤 ' +
+            ROMAN[v2.hammerWorkshopTier - 1] +
+            ' 阶  |  磁吸 ' +
+            ROMAN[v2.grappleWorkshopTier - 1] +
+            ' 阶  |  矿点 ' +
+            sum.currencyOres,
+          16,
+          76,
+          480,
+        )
+        g.fillStyle = '#f8d994'
+        g.fillText(
+          '晶怪志：' +
+            sum.crittersDiscovered +
+            '/8 种  |  当前涂装：' +
+            SKIN_BY_ID[v2.activeSkin].name +
+            ' (' +
+            sum.skinsUnlocked +
+            '/4)',
+          16,
+          110,
+          480,
+        )
+        g.fillStyle = '#bfeae5'
+        g.fillText(
+          '护符：闪避Lv' +
+            v2.charms.dodge_chrono +
+            ' · 雷达Lv' +
+            v2.charms.phase_radar +
+            ' · 幸运Lv' +
+            v2.charms.fortune_charm,
+          16,
+          144,
+          480,
+        )
+      }
+      g.font = '15px "Microsoft YaHei UI", sans-serif'
+      g.fillStyle = '#c5e2e0'
+      g.fillText('操作：轻按左手 Y 翻页/关闭图鉴 · 长按 Y 切换舒适坐姿 · X 切明暗', 16, 178, 480)
+      this.map.needsUpdate = true
+      return
+    }
+
     const info =
       ride && ride.active
         ? ride
@@ -96,23 +213,15 @@ export class PerfBudgetHUD {
     const keys = state?.keystonesUnlocked.length ?? 0
     const moon = state?.minecartCompleted ? '★' : '☆'
     const keyTrack = '◆'.repeat(keys) + '◇'.repeat(3 - keys) + ' ' + moon
-    g.clearRect(0, 0, 512, 198)
-    g.fillStyle = 'rgba(20,44,52,.88)'
-    g.strokeStyle = 'rgba(255,218,144,.45)'
-    g.lineWidth = 3
-    g.beginPath()
-    g.roundRect(3, 3, 506, 192, 16)
-    g.fill()
-    g.stroke()
     // Header row: Chapter + Phase + Seated pill + compact perf pill
     const phaseLabel = game?.lightPhase === 'night' ? '🌙关灯' : '☀开灯'
     const seatedLabel = game?.seatedMode ? '坐姿:开' : '坐姿:关'
     g.font = 'bold 20px "Microsoft YaHei UI", sans-serif'
     g.fillStyle = '#ffdf98'
     g.fillText(
-      (ride?.active
+      ride?.active
         ? '第四幕 · 晶窟矿车大圣殿'
-        : '第' + '一二三四'[(state?.currentAct ?? 1) - 1] + '幕 · ' + (game?.location ?? '晨曦明窟') + ' ' + phaseLabel),
+        : '第' + '一二三四'[(state?.currentAct ?? 1) - 1] + '幕 · ' + (game?.location ?? '晨曦明窟') + ' ' + phaseLabel,
       16,
       30,
       340,
@@ -147,9 +256,12 @@ export class PerfBudgetHUD {
       const state = game.engine.getState()
       const view = document.body.dataset.view
       const info = ride && ride.active ? ride : game.guidance(false, view)
+      const hTier = game.workshopHammerTier
+      const gTier = game.workshopGrappleTier
+      const topTier = Math.max(hTier, gTier)
       setText(this.chapter, ride?.active ? '第四幕 · 矿车' : '第' + '一二三四'[state.currentAct - 1] + '幕')
       setText(this.count, '宝石 ' + String(game.inventory).padStart(2, '0'))
-      setText(this.level, state.grappleTier === 1 ? '工具 Ⅰ' : '工具 Ⅱ')
+      setText(this.level, '工具 ' + (ROMAN[topTier - 1] ?? 'Ⅰ'))
       if (this.keysEl) {
         const k = state.keystonesUnlocked.length
         setText(
@@ -158,7 +270,7 @@ export class PerfBudgetHUD {
         )
       }
       const tool = document.querySelector('#strikeVerb')
-      if (tool) setText(tool, state.hammerTier === 2 ? '甩锤·二连' : '甩锤·蓄力')
+      if (tool) setText(tool, hTier >= 4 ? '甩锤·三连' : hTier >= 2 ? '甩锤·二连' : '甩锤·蓄力')
       const lightLabel = document.querySelector('#light-label')
       if (lightLabel) setText(lightLabel, game.lightPhase === 'night' ? '🌙关灯' : '☀开灯')
       const seatedBtn = document.querySelector<HTMLButtonElement>('#seated-toggle')
@@ -167,6 +279,13 @@ export class PerfBudgetHUD {
         if (seatedBtn.getAttribute('aria-pressed') !== String(on))
           seatedBtn.setAttribute('aria-pressed', String(on))
         setText(seatedBtn, on ? '舒适坐姿：开' : '舒适坐姿：关')
+      }
+      const galleryBtn = document.querySelector<HTMLButtonElement>('#gallery-toggle')
+      if (galleryBtn) {
+        const isGal = game.deskViewMode === 'gallery'
+        if (galleryBtn.getAttribute('aria-pressed') !== String(isGal))
+          galleryBtn.setAttribute('aria-pressed', String(isGal))
+        setText(galleryBtn, isGal ? '🏛收藏室：开' : '🏛收藏室')
       }
       setText(this.guide, info.headline + (game.saved ? '' : ' · 仅本局保存'))
       if (this.detailEl) setText(this.detailEl, info.detail)
@@ -195,10 +314,14 @@ export class PerfBudgetHUD {
         setText(speedBtn, state.comfortSpeed === 'gentle' ? '速度：轻柔慢速' : '速度：标准观光')
       }
       const data = this.ui.dataset
+      const sum = game.collection.getSummary()
       if (data.pull !== String(game.pullCount)) data.pull = String(game.pullCount)
       if (data.drops !== String(game.available)) data.drops = String(game.available)
       if (data.inspection !== String(game.inspecting)) data.inspection = String(game.inspecting)
       if (data.desk !== String(game.beaconVisible)) data.desk = String(game.beaconVisible)
+      if (data.deskMode !== game.deskViewMode) data.deskMode = game.deskViewMode
+      if (data.mission !== game.missions.currentSpec.id) data.mission = game.missions.currentSpec.id
+      if (data.stars !== String(sum.totalStars)) data.stars = String(sum.totalStars)
       if (data.cathedral !== String(!!ride?.active)) data.cathedral = String(!!ride?.active)
       if (data.phase !== game.lightPhase) data.phase = game.lightPhase
       if (data.seated !== String(game.seatedMode)) data.seated = String(game.seatedMode)

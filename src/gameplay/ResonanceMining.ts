@@ -8,8 +8,10 @@ import {
 } from '../types/contracts'
 import {
   V2_PHASE1_CONFIG,
+  V2_PHASE2_CONFIG,
   type LightPhase,
   type OrePhaseTrait,
+  type WorkshopTier,
 } from '../types/contracts-v2'
 import type { OreSite } from '../assets/Cavern'
 import { nodePhases } from '../shaders/HeroCrystalShader'
@@ -73,8 +75,10 @@ class Node implements MutableNode {
 class Wave {
   index = -1
   secondary = -1
+  tertiary = -1
   damage = 1
   secondaryDamage = 0
+  tertiaryDamage = 0
   thrown = true
   charged = false
   wide = false
@@ -83,11 +87,14 @@ class Wave {
   age = 0
   duration = 0.2
   ricochetTime = 0
+  tertiaryTime = 0
   hit = false
   ricochetHit = false
+  tertiaryHit = false
   readonly start = new T.Vector3()
   readonly end = new T.Vector3()
   readonly ricochetEnd = new T.Vector3()
+  readonly tertiaryEnd = new T.Vector3()
 }
 class Chip {
   life = 0
@@ -106,6 +113,10 @@ export class ResonanceMining {
   readonly grapple = new GrapplePulse()
   readonly flight = new BoomerangThrow()
   tier: ToolTier = 1
+  /** 1..4 阶工坊等级（1=轻甩, 2=二连弹跳, 3=快蓄破甲弹反, 4=三连弹跳星穹雷神锤） */
+  workshopHammerTier: WorkshopTier = 1
+  /** 双相秘矿雷达护符等级 (0..2) */
+  phaseRadarLevel: 0 | 1 | 2 = 0
   charge = 0
   gripping = false
   shaft = false
@@ -116,6 +127,8 @@ export class ResonanceMining {
   private traverse = new T.Vector3()
   private along = new T.Vector3()
   onHit: ((node: MineableNodeState, step: number) => void) | null = null
+  onNodeStruck: ((nodeIndex: number, trait: OrePhaseTrait, fractured: boolean, isPeek: boolean, inTide: boolean) => void) | null = null
+  onThrowEvent: ((charged: boolean, perfectCatch: boolean, ricochetTargets: number, dodgeCrit: boolean) => void) | null = null
   onCatch: ((chain: number) => void) | null = null
   onChargeReady: (() => void) | null = null
   onPhaseEvent: ((kind: OrePhaseEventKind, node: MineableNodeState) => void) | null = null
@@ -145,6 +158,18 @@ export class ResonanceMining {
   count = 0
   right = -1
   left = -1
+
+  /** 当前生效的飞锤等级（向后兼容直接设置 tier=2 的旧单测） */
+  get effectiveHammerTier(): WorkshopTier {
+    return (this.workshopHammerTier > this.tier ? this.workshopHammerTier : this.tier) as WorkshopTier
+  }
+
+  /** 当前蓄力时长（T1/T2 0.40s，T3 0.28s，T4 0.24s） */
+  get chargeDurationSeconds(): number {
+    return this.workshopHammerTier >= 3
+      ? V2_PHASE2_CONFIG.WORKSHOP_HAMMER_CHARGE_SECONDS[this.workshopHammerTier]!
+      : CHARGE_SECONDS
+  }
 
   bind(
     sites: readonly OreSite[],
@@ -259,14 +284,19 @@ export class ResonanceMining {
       const st = this.state[i]
       if (st) {
         const damage = n.fractured ? 0 : 1 - n.hp / n.maxHp
-        const hint = (n.isKeystone ? 2 : 0) + (i === this.right || i === this.left ? 1 : 0)
+        const radarBoost = this.phaseRadarLevel >= 2 && (n.isPeekSecret || n.phaseTrait === 'tide_flash') ? 2 : 0
+        const hint = (n.isKeystone ? 2 : radarBoost) + (i === this.right || i === this.left ? 1 : 0)
         st.set(n.flash, n.flash * n.height * 0.084, n.size, damage + hint)
       }
       const ph = this.phaseUniforms[i]
       if (ph) {
         const active = this.isNodeActiveInPhase(n) ? 1 : 0
         const pulse =
-          (n.phaseTrait === 'tide_flash' && this.tideFlashActive) || n.peekDiscovered ? 1 : 0
+          (n.phaseTrait === 'tide_flash' && this.tideFlashActive) ||
+          n.peekDiscovered ||
+          (this.phaseRadarLevel >= 1 && n.isPeekSecret)
+            ? 1
+            : 0
         ph.set(traitCode(n.phaseTrait), active, n.shellIntact ? 1 : 0, pulse)
       }
     }
@@ -323,7 +353,7 @@ export class ResonanceMining {
 
   /**
    * 100% 脱手轻甩回旋掷锤检测（彻底取消旧的近战空挥逻辑）：
-   * 1) 按住右扳机握紧锤柄（显示弧线制导与握持星芒），按住约 0.4s 锤头泛金光进入蓄力破甲态；
+   * 1) 按住右扳机握紧锤柄（显示弧线制导与握持星芒），按住约 0.4s（T3/T4 更短）锤头泛金光进入蓄力破甲态；
    * 2) 往外轻甩（低速度阈值 0.48 m/s，前甩/斜甩/下甩皆可）即刻脱手飞出；
    * 3) 松开右扳机时若已蓄满破甲、或刚完成轻甩/轻点扳机，同样顺滑脱手掷出；
    * 4) 不按扳机的空挥手臂完全忽略（零误触）。
@@ -361,7 +391,7 @@ export class ResonanceMining {
     } else if (trigger) {
       this.holdTime += dt
       if (this.armed && !this.thrownWhileHeld) {
-        const nextCharge = Math.min(1, this.charge + dt / CHARGE_SECONDS)
+        const nextCharge = Math.min(1, this.charge + dt / this.chargeDurationSeconds)
         if (nextCharge >= 1 && !this.chargeNotified) {
           this.chargeNotified = true
           this.onChargeReady?.()
@@ -371,7 +401,6 @@ export class ResonanceMining {
     }
 
     // Trigger release: ALWAYS launch if not already thrown while held (zero dead zone!).
-    // Holding >= 0.4s upgrades to a Charged Armor-Piercing Throw; otherwise a crisp Boomerang Throw.
     if (released) {
       const charged = this.charge >= 1
       const shouldThrow = !this.thrownWhileHeld
@@ -407,7 +436,6 @@ export class ResonanceMining {
     if (speed < 0.26 || (this.cooldown <= 0 && forward < -movement * 0.2 && down < 0)) this.armed = true
     if (speed > 15.0) return false
 
-    // Light outward flick in ANY forward, diagonal, sideways, or downward direction (ignore only pure pull-back).
     const deliberate =
       forward >= movement * 0.06 ||
       down >= movement * 0.14 ||
@@ -440,7 +468,6 @@ export class ResonanceMining {
       }
     }
 
-    // Even when aiming into open air, empty room, or cleared rock, physically throw & boomerang back!
     const okFree = this.launchFreeFlight(ray, head, charged)
     if (okFree) {
       this.armed = false
@@ -478,11 +505,12 @@ export class ResonanceMining {
     const speedScale = parryThrow ? 1.45 : perfect ? 1.28 : charged ? 1.12 : 1
     this.flight.launch(from, target, null, speedScale, charged, perfect, parryThrow)
     this.cooldown = 0.2
+    this.onThrowEvent?.(charged, perfect, 1, false)
     return true
   }
 
   /**
-   * 100% 脱手回旋掷锤攻击（始终驱动物理 BoomerangThrow 飞出、弹跳与旋回）。
+   * 100% 脱手回旋掷锤攻击（支持 T2/T3 二连弹跳与 T4 星穹雷神三连弹跳）。
    */
   strike(
     ray: T.Ray,
@@ -496,7 +524,6 @@ export class ResonanceMining {
     const distance = this.delta.subVectors(ray.origin, this.center).dot(this.normal)
     if (distance < -0.15 || distance > MAX_THROW_DISTANCE + 1e-8) return false
     if (distance < MIN_WALL_DISTANCE - 1e-8) {
-      // Allow close-range point-blank throws only if directly aiming at a visible ore inside.
       if (index < 0) return false
     }
     const n = this.nodes[index]
@@ -507,16 +534,20 @@ export class ResonanceMining {
       this.catchChain = Math.min(5, this.catchChain + 1)
       this.perfectCatchTimer = 0
     }
+    const hTier = this.effectiveHammerTier
     const full = charged
-    const baseDmg = this.shaft ? 4 : this.tier === 2 ? 2 : 1
+    const baseDmg = this.shaft ? 4 : hTier >= 3 ? 3 : hTier === 2 ? 2 : 1
     const damage = full ? 4 : baseDmg + (perfect ? 1 : 0) + (dodgeCrit ? 2 : 0)
     const primaryVulnerable =
       n.phaseTrait === 'tide_flash'
         ? this.tideFlashActive
         : this.isNodeActiveInPhase(n) || full || dodgeCrit
-    const canRicochet = primaryVulnerable && (this.tier === 2 || full || perfect || dodgeCrit)
-    const secondary = canRicochet ? this.adjacent(index, ray) : -1
-    const secondaryDamage = secondary >= 0 ? (full && this.tier === 2 ? 4 : full || dodgeCrit ? 2 : this.tier) : 0
+    const canRicochet = primaryVulnerable && (hTier >= 2 || full || perfect || dodgeCrit)
+    const secondary = canRicochet ? this.adjacent(index, ray, -1) : -1
+    const secondaryDamage = secondary >= 0 ? (full && hTier >= 2 ? 4 : full || dodgeCrit ? 2 : hTier >= 3 ? 3 : Math.min(2, hTier)) : 0
+    // Workshop Tier 4 (Starlight Thunder Hammer): 3-hit physical ricochet!
+    const tertiary = secondary >= 0 && hTier >= 4 ? this.adjacent(secondary, ray, index) : -1
+    const tertiaryDamage = tertiary >= 0 ? (full || dodgeCrit ? 3 : 2) : 0
 
     // Prevent losing loot when pool is full on a killing blow against a vulnerable ore.
     if (this.isNodeActiveInPhase(n) && !n.shellIntact && n.hp <= damage && this.grapple.available < 5)
@@ -527,6 +558,7 @@ export class ResonanceMining {
       if (w.index >= 0) continue
       w.index = index
       w.secondary = secondary
+      w.tertiary = tertiary
       w.thrown = true
       w.charged = full
       w.wide = canRicochet
@@ -534,11 +566,13 @@ export class ResonanceMining {
       w.dodgeCrit = dodgeCrit
       w.damage = damage
       w.secondaryDamage = secondaryDamage
+      w.tertiaryDamage = tertiaryDamage
       w.start.copy(head)
       w.end.copy(n.world)
       if (secondary >= 0) w.ricochetEnd.copy(this.nodes[secondary]!.world)
+      if (tertiary >= 0) w.tertiaryEnd.copy(this.nodes[tertiary]!.world)
       w.age = 0
-      const speedScale = perfect ? 1.28 : full || dodgeCrit ? 1.14 : 1
+      const speedScale = perfect ? 1.28 : full || dodgeCrit ? 1.14 : hTier >= 4 ? 1.12 : 1
       w.duration = this.flight.launch(
         head,
         n.world,
@@ -547,28 +581,34 @@ export class ResonanceMining {
         full,
         perfect,
         false,
+        tertiary >= 0 ? this.nodes[tertiary]!.world : null,
       )
       w.ricochetTime = this.flight.ricochetTime
+      w.tertiaryTime = this.flight.tertiaryTime
       w.hit = false
       w.ricochetHit = secondary < 0
+      w.tertiaryHit = tertiary < 0
       this.cooldown = 0.2
+      const hitCount = 1 + (secondary >= 0 ? 1 : 0) + (tertiary >= 0 ? 1 : 0)
+      this.onThrowEvent?.(full, perfect, hitCount, dodgeCrit)
       return true
     }
     return false
   }
 
-  private adjacent(index: number, ray: T.Ray) {
+  private adjacent(index: number, ray: T.Ray, exclude = -1) {
     // Ricochet picks one nearby unfractured ore inside the aperture (preferring phase-active ores).
     const n = this.nodes[index]!
     this.along.subVectors(n.world, ray.origin).normalize()
     let best = Infinity,
       other = -1
+    const minCos = exclude >= 0 ? 0.62 : 0.78
     for (let i = 0; i < this.count; i++) {
       const m = this.nodes[i]!
-      if (i === index || m.fractured) continue
+      if (i === index || i === exclude || m.fractured) continue
       this.traverse.subVectors(m.world, ray.origin).normalize()
       const cosine = this.traverse.dot(this.along)
-      if (cosine < 0.78) continue
+      if (cosine < minCos) continue
       const facing = this.traverse.dot(this.normal)
       if (facing >= -0.001) continue
       const depth = this.delta.subVectors(this.center, ray.origin).dot(this.normal) / facing
@@ -594,6 +634,11 @@ export class ResonanceMining {
   private impactSecondary(w: Wave) {
     w.ricochetHit = true
     if (w.secondary >= 0) this.damage(w.secondary, w.secondaryDamage, w.charged, w.dodgeCrit)
+  }
+
+  private impactTertiary(w: Wave) {
+    w.tertiaryHit = true
+    if (w.tertiary >= 0) this.damage(w.tertiary, w.tertiaryDamage, w.charged, w.dodgeCrit)
   }
 
   private spawnChips(n: Node, count: number) {
@@ -628,6 +673,7 @@ export class ResonanceMining {
           n.flash = 1
           this.spawnChips(n, 6)
           this.onPhaseEvent?.('shell_melted', n)
+          this.onNodeStruck?.(index, n.phaseTrait, false, n.isPeekSecret || n.peekDiscovered, this.tideFlashActive)
           this.syncUniforms()
           return
         }
@@ -664,11 +710,23 @@ export class ResonanceMining {
     if (!this.comboTime) this.combo = 0
     this.comboTime = 1.85
     this.onHit?.(n, this.combo++ % 5)
+    this.onNodeStruck?.(index, n.phaseTrait, n.fractured, n.isPeekSecret || n.peekDiscovered, this.tideFlashActive)
     this.spawnChips(n, 6)
     if (n.fractured) {
       const bonus = n.phaseTrait === 'tide_flash' || n.peekDiscovered ? 7 : 5
       const dropCount = Math.min(bonus, this.grapple.available)
-      this.grapple.scatter(n.gemId, n.world, this.center, this.normal, this.radius, Math.max(5, dropCount), this.shaft)
+      this.grapple.scatter(
+        n.gemId,
+        n.world,
+        this.center,
+        this.normal,
+        this.radius,
+        Math.max(5, dropCount),
+        this.shaft,
+        Infinity,
+        n.isPeekSecret || n.peekDiscovered,
+        n.phaseTrait === 'tide_flash' || this.tideFlashActive,
+      )
       this.depleted++
     }
     this.syncUniforms()
@@ -692,7 +750,8 @@ export class ResonanceMining {
       w.age += dt
       if (!w.hit && w.age >= w.duration) this.impactPrimary(w)
       if (w.hit && !w.ricochetHit && w.age >= w.ricochetTime) this.impactSecondary(w)
-      if (w.age > w.ricochetTime + 0.38) w.index = -1
+      if (w.ricochetHit && !w.tertiaryHit && w.age >= w.tertiaryTime) this.impactTertiary(w)
+      if (w.age > w.tertiaryTime + 0.38) w.index = -1
     }
     for (let i = 0; i < this.chips.length; i++) {
       const chip = this.chips[i]!

@@ -1,12 +1,13 @@
 import * as T from 'three'
 import { GEM_IDS, type GemId, type ToolTier } from '../types/contracts'
-import { V2_PHASE1_CONFIG } from '../types/contracts-v2'
+import { V2_PHASE1_CONFIG, V2_PHASE2_CONFIG, type WorkshopTier } from '../types/contracts-v2'
 
 export const AIM_COSINE = Math.cos((24 * Math.PI) / 180)
 export const CRITTER_AIM_COSINE = Math.cos((16 * Math.PI) / 180)
 export const FLOOR_LIMIT = 0.16
 export const LOOT_CAPACITY = 64
 export const MAX_VORTEX_LANES = V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T2
+export const MAX_WORKSHOP_VORTEX_LANES = V2_PHASE2_CONFIG.WORKSHOP_GRAPPLE_LIMITS[4]
 
 export class LooseGem {
   active = false
@@ -24,8 +25,10 @@ export class LooseGem {
   highlight = 0
   phase = 0
   size = 0.083
+  fromPeek = false
+  fromTide = false
 }
-export type CollectionListener = (id: GemId, chain: number, at: T.Vector3) => void
+export type CollectionListener = (id: GemId, chain: number, at: T.Vector3, fromPeek?: boolean, fromTide?: boolean) => void
 
 // Aim helpers use the direction of a normalized world-space controller ray.
 // No raycaster intersections, mesh allocations or per-target sorting.
@@ -39,7 +42,9 @@ export function insideCone(ray: T.Ray, point: T.Vector3, cosine = AIM_COSINE) {
 
 export class GrapplePulse {
   readonly loot = Array.from({ length: LOOT_CAPACITY }, () => new LooseGem())
-  readonly links: (LooseGem | null)[] = Array.from({ length: MAX_VORTEX_LANES }, () => null)
+  readonly links: (LooseGem | null)[] = Array.from({ length: MAX_WORKSHOP_VORTEX_LANES }, () => null)
+  /** 0 = legacy ToolTier (1->4, 2->8); 1..4 = Phase 2 Workshop (4->6->8->12 gems!) */
+  workshopTier: 0 | WorkshopTier = 0
   private side = new T.Vector3()
   private up = new T.Vector3()
   private offset = new T.Vector3()
@@ -60,7 +65,7 @@ export class GrapplePulse {
   }
 
   release() {
-    for (let i = 0; i < MAX_VORTEX_LANES; i++) {
+    for (let i = 0; i < MAX_WORKSHOP_VORTEX_LANES; i++) {
       const g = this.links[i]
       if (!g) continue
       g.lane = -1
@@ -98,6 +103,8 @@ export class GrapplePulse {
     count: number,
     shaft = false,
     roomCeiling = Infinity,
+    fromPeek = false,
+    fromTide = false,
   ) {
     this.side.set(normal.z, 0, -normal.x)
     if (this.side.lengthSq() < 0.001) this.side.set(1, 0, 0)
@@ -118,6 +125,8 @@ export class GrapplePulse {
       g.active = true
       g.inShaft = shaft
       g.gemId = id
+      g.fromPeek = fromPeek
+      g.fromTide = fromTide
       g.age = g.pull = g.highlight = 0
       g.lane = -1
       g.phase = angle
@@ -159,6 +168,8 @@ export class GrapplePulse {
   aim(ray: T.Ray) {
     let result: LooseGem | null = null,
       best = -Infinity
+    const wideFunnel = this.workshopTier >= 4 ? 1.05 : this.workshopTier >= 3 ? 0.76 : 0.56
+    const nearHandRadius = this.workshopTier >= 4 ? 1.35 : 0.82
     for (let i = 0; i < this.loot.length; i++) {
       const g = this.loot[i]!
       if (!g.active || g.lane !== -1 || g.age < g.flight * 0.12) continue
@@ -171,10 +182,10 @@ export class GrapplePulse {
       const dist = Math.sqrt(distSq)
       const forward = this.offset.dot(ray.direction)
       const inCone = forward > 0 && forward >= dist * AIM_COSINE
-      // Generous starlight vortex suction cone + near-hand magnetic aura.
+      // Generous starlight vortex suction cone + near-hand magnetic aura (scales up at Workshop T3/T4!).
       const perpSq = Math.max(0, distSq - forward * forward)
-      const nearBeam = forward > -0.15 && forward < 5.6 && perpSq <= 0.56 * 0.56
-      const nearHand = distSq <= 0.82 * 0.82
+      const nearBeam = forward > -0.15 && forward < 6.4 && perpSq <= wideFunnel * wideFunnel
+      const nearHand = distSq <= nearHandRadius * nearHandRadius
       if (!inCone && !nearBeam && !nearHand) continue
       const score = forward / dist - 0.002 * dist + (nearHand ? 0.32 : 0)
       if (score > best) {
@@ -193,8 +204,19 @@ export class GrapplePulse {
     tier: ToolTier,
     other: T.Ray | null = null,
   ) {
-    const limit = tier === 1 ? V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T1 : V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T2
-    const duration = tier === 2 ? V2_PHASE1_CONFIG.VORTEX_FLIGHT_T2 : V2_PHASE1_CONFIG.VORTEX_FLIGHT_T1
+    const wt = this.workshopTier
+    const limit =
+      wt > 0
+        ? V2_PHASE2_CONFIG.WORKSHOP_GRAPPLE_LIMITS[wt]!
+        : tier === 1
+          ? V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T1
+          : V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T2
+    const duration =
+      wt > 0
+        ? V2_PHASE2_CONFIG.WORKSHOP_GRAPPLE_FLIGHTS[wt]!
+        : tier === 2
+          ? V2_PHASE1_CONFIG.VORTEX_FLIGHT_T2
+          : V2_PHASE1_CONFIG.VORTEX_FLIGHT_T1
 
     if (held && ray) {
       let grabbed = 0
@@ -203,8 +225,8 @@ export class GrapplePulse {
         const g = this.aim(ray)
         if (!g) break
         g.lane = i
-        // Micro-stagger launches so rapid 4/8-gem bursts stream in as musical pearls.
-        g.pull = -grabbed * 0.014
+        // Micro-stagger launches so rapid 4/6/8/12-gem bursts stream in as musical pearls.
+        g.pull = -grabbed * (wt >= 4 ? 0.01 : 0.014)
         g.from.copy(g.position)
         this.links[i] = g
         this.pulling++
@@ -216,6 +238,7 @@ export class GrapplePulse {
     this.target = l
     this.idle += dt
     if (this.idle > 1.45 && !this.pulling) this.chain = 0
+    const suctionRange = wt >= 4 ? 2.45 : wt >= 3 ? 1.95 : 1.65
     for (let i = 0; i < this.loot.length; i++) {
       const g = this.loot[i]!
       if (!g.active) continue
@@ -242,7 +265,7 @@ export class GrapplePulse {
           this.pulling--
           this.activeCount--
           this.idle = 0
-          this.onCollect?.(g.gemId, this.chain++, g.position)
+          this.onCollect?.(g.gemId, this.chain++, g.position, g.fromPeek, g.fromTide)
           continue
         }
       } else if (g.age < g.flight) {
@@ -261,11 +284,11 @@ export class GrapplePulse {
         if (held && ray) {
           this.offset.subVectors(g.home, ray.origin)
           const along = this.offset.dot(ray.direction)
-          if (along > 0 && along < 6.0) {
+          if (along > 0 && along < 6.4) {
             ray.at(Math.max(0.22, along * 0.8), this.beamPoint)
             const lateral = this.beamPoint.distanceTo(g.home)
-            if (lateral < 1.65) {
-              const pullRate = Math.min(1, dt * (3.8 - lateral * 1.65))
+            if (lateral < suctionRange) {
+              const pullRate = Math.min(1, dt * (4.1 - lateral * (2.6 / suctionRange)))
               g.home.lerp(hand, pullRate * 0.55)
               g.home.lerp(this.beamPoint, pullRate * 0.5)
               g.highlight = Math.max(g.highlight, 0.65)

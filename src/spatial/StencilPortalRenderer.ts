@@ -1,8 +1,9 @@
 import * as T from 'three'
 import type { BiomeId, IPortalRenderer, PortalDescriptor, SurfaceKind } from '../types/contracts'
-import type { LightPhase } from '../types/contracts-v2'
+import type { DeskViewMode, LightPhase } from '../types/contracts-v2'
 import { cavern } from '../assets/Cavern'
 import { DeskBeacon } from '../assets/DeskBeacon'
+import { PrivateGallery } from '../assets/PrivateGallery'
 import { classify } from './FreehandCircleRecognizer'
 import { clipCave, portalMask, PortalStencilRimShader } from '../shaders/PortalStencilRimShader'
 
@@ -24,9 +25,14 @@ export class StencilPortalRenderer implements IPortalRenderer {
   private tideWarn = { value: 0 }
   private portal: Active | null = null
   private desk: Active | null = null
+  private deskMode: DeskViewMode = 'command'
   readonly beacon = new DeskBeacon()
+  readonly privateGallery = new PrivateGallery()
   get gallery() {
     return this.active
+  }
+  get deskViewMode(): DeskViewMode {
+    return this.deskMode
   }
   private normal = new T.Vector3()
 
@@ -43,9 +49,34 @@ export class StencilPortalRenderer implements IPortalRenderer {
       this.shaft,
       this.dome,
     )
-    this.root.visible = this.beacon.root.visible = false
-    scene.add(this.root, this.beacon.root)
+    this.root.visible = this.beacon.root.visible = this.privateGallery.root.visible = false
+    scene.add(this.root, this.beacon.root, this.privateGallery.root)
   }
+
+  /** 互斥切换桌面展台模式：探险指挥台 (command) ↔ 3D 私人收藏室 (gallery) */
+  setDeskViewMode(mode: DeskViewMode) {
+    this.deskMode = mode
+    this.syncDeskVisibility()
+  }
+
+  private syncDeskVisibility() {
+    const shown = !!this.desk
+    this.beacon.root.visible = shown && this.deskMode === 'command'
+    this.privateGallery.root.visible = shown && this.deskMode === 'gallery'
+    if (shown) {
+      this.privateGallery.root.position.copy(this.beacon.root.position)
+      this.privateGallery.root.quaternion.copy(this.beacon.root.quaternion)
+      this.privateGallery.root.scale.copy(this.beacon.root.scale)
+    }
+  }
+
+  alignDesk(viewer: T.Vector3, normal: T.Vector3) {
+    this.beacon.align(viewer, normal)
+    this.privateGallery.root.position.copy(this.beacon.root.position)
+    this.privateGallery.root.quaternion.copy(this.beacon.root.quaternion)
+    this.privateGallery.root.scale.copy(this.beacon.root.scale)
+  }
+
   openPortal(d: PortalDescriptor) {
     const desk = d.surfaceKind === 'desk',
       node = desk ? this.beacon.root : this.root
@@ -56,12 +87,13 @@ export class StencilPortalRenderer implements IPortalRenderer {
     // openings stabilize the roll so rock shelves stay level.
     if (d.surfaceKind === 'wall' && Math.abs(this.normal.y) < 0.86)
       node.lookAt(this.normal.add(node.position))
-    node.visible = true
     if (desk) {
       this.desk = { ...d, openProgress: 1 }
       node.quaternion.setFromUnitVectors(node.up, this.normal)
       node.scale.setScalar(T.MathUtils.clamp(d.radius, 0.28, 0.48))
+      this.syncDeskVisibility()
     } else {
+      node.visible = true
       this.portal = { ...d, isGrandStarGate: d.surfaceKind === 'wall' && (this.ready || d.isGrandStarGate) }
       // Locked horizontal surfaces borrow the first gallery. They must not
       // overwrite the remembered physical wall the user returns to later.
@@ -142,13 +174,17 @@ export class StencilPortalRenderer implements IPortalRenderer {
     if (kind === 'desk') {
       this.desk = null
       this.beacon.root.visible = false
+      this.privateGallery.root.visible = false
     } else if (this.portal?.surfaceKind === kind) {
       this.portal = this.lastWall = null
       this.tideWarn.value = 0
       this.root.visible = false
     }
   }
-  update(dt: number, _elapsed: number) {
+  update(dt: number, elapsed: number) {
+    if (this.privateGallery.root.visible) {
+      this.privateGallery.update(dt, elapsed)
+    }
     const d = this.portal
     if (!d) return
     d.openProgress = T.MathUtils.clamp(d.openProgress + dt * 2.1, 0, 1)

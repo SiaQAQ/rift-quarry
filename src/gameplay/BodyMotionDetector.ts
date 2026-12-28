@@ -2,6 +2,7 @@ import * as T from 'three'
 import {
   COMFORT_STORAGE_KEY_V2,
   V2_PHASE1_CONFIG,
+  V2_PHASE2_CONFIG,
   type BodyMotionSnapshot,
   type ComfortSettingsV2,
   type VirtualBodyInput,
@@ -179,8 +180,10 @@ export class BodyMotionDetector {
     this.syncSnap()
   }
 
+  dodgeChronoLevel: 0 | 1 | 2 = 0
+
   triggerDodgeInspiration() {
-    this.dodgeBuff = V2_PHASE1_CONFIG.DODGE_INSPIRE_SECONDS
+    this.dodgeBuff = V2_PHASE2_CONFIG.DODGE_CHRONO_SECONDS[this.dodgeChronoLevel] ?? V2_PHASE1_CONFIG.DODGE_INSPIRE_SECONDS
     this.dodges++
     this.syncSnap()
   }

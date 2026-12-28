@@ -8,22 +8,43 @@ import {
   type SurfaceKind,
   type MineableNodeState,
 } from '../types/contracts'
-import type {
-  CritterShieldKind,
-  LightPhase,
-  VirtualBodyInput,
+import {
+  V2_PHASE2_CONFIG,
+  type CharmId,
+  type CritterShieldKind,
+  type CritterSpeciesId,
+  type DeskViewMode,
+  type LightPhase,
+  type MineralDropRoll,
+  type MineralId,
+  type MissionId,
+  type MissionSettlement,
+  type OrePhaseTrait,
+  type RelicDropRoll,
+  type RelicId,
+  type SkinId,
+  type VirtualBodyInput,
+  type WorkshopTier,
 } from '../types/contracts-v2'
 import { HAMMER_TIP, type hands } from '../assets/Equipment'
 import type { Theme } from '../shaders/HandcraftedCelRockShader'
 import type { StencilPortalRenderer } from '../spatial/StencilPortalRenderer'
 import { PentatonicCrystalSynth } from '../audio/PentatonicCrystalSynth'
-import { SaveStorage } from '../core/SaveStorage'
+import { SaveStorage, SaveStorageV2 } from '../core/SaveStorage'
 import { MiningAdventureEngine } from './MiningAdventureEngine'
 import { MIN_WALL_DISTANCE, ResonanceMining, type OrePhaseEventKind } from './ResonanceMining'
 import { CritterSwarm } from './CritterSwarm'
 import { HarvestEffects } from './HarvestEffects'
 import { BodyMotionDetector } from './BodyMotionDetector'
 import { LightPhaseTide } from './LightPhaseTide'
+import {
+  CollectionManager,
+  CRITTER_BY_ID,
+  MINERAL_BY_ID,
+  RELIC_BY_ID,
+  SKIN_BY_ID,
+} from './CollectionCatalog'
+import { MissionDirector } from './MissionDirector'
 
 export const gemNames: Record<GemId, string> = {
   prism_quartz: '虹光棱晶',
@@ -45,8 +66,9 @@ export interface GuidanceSnapshot {
 }
 
 // The two input adapters only supply poses and button states. All scoring,
-// world-space boomerang throws, dual-phase tides, hazards, motion detection,
-// vortex pulling, sound and chapter transitions happen here.
+// world-space boomerang throws, dual-phase tides, 12-mission campaign,
+// 30-mineral / 12-relic / 8-critter collection, 4-tier workshop, skins,
+// motion detection, vortex pulling, sound and chapter transitions happen here.
 export class QuarryPlay {
   readonly engine = new MiningAdventureEngine()
   readonly feedback = new PentatonicCrystalSynth()
@@ -56,6 +78,10 @@ export class QuarryPlay {
   readonly motion = new BodyMotionDetector()
   readonly tide = new LightPhaseTide()
   readonly storage = new SaveStorage()
+  readonly storageV2 = new SaveStorageV2()
+  readonly collection = new CollectionManager()
+  readonly missions = new MissionDirector(this.collection)
+
   private hammer = new T.Vector3()
   private muzzle = new T.Vector3()
   private target = new T.Vector3()
@@ -80,30 +106,96 @@ export class QuarryPlay {
   private invasion = false
   private awaitingWall = false
   private last: GemId | null = null
+  private lastShiny = false
+  private inspectRelicId: RelicId | null = null
+  private lastRoll: MineralDropRoll | null = null
+  private lastRelicRoll: RelicDropRoll | null = null
   private total = 0
   private swing = 0
   private badge = false
   private starGateAimed = false
   private closeToRim = false
+  private xrCodexPage = 0 // 0 = off (normal guidance), 1 = Missions, 2 = Minerals/Relics, 3 = Critters/Workshop
+  private readonly dropCtx: {
+    baseGemId: GemId
+    surface: SurfaceKind
+    lightPhase: LightPhase
+    tideFlash: boolean
+    isPeekSecret: boolean
+    missionId: MissionId
+    guaranteeExactBaseGem: boolean
+  } = {
+    baseGemId: 'prism_quartz',
+    surface: 'wall',
+    lightPhase: 'day',
+    tideFlash: false,
+    isPeekSecret: false,
+    missionId: '1-1',
+    guaranteeExactBaseGem: false,
+  }
+
   onWorld: (() => void) | null = null
   onEnterCathedral: (() => void) | null = null
+  onStateChange: (() => void) | null = null
+  onMissionSettled: ((s: MissionSettlement) => void) | null = null
 
-  private onCollect = (id: GemId, chain: number, at: T.Vector3) => {
+  private onCollect = (
+    id: GemId,
+    chain: number,
+    at: T.Vector3,
+    fromPeek = false,
+    fromTide = false,
+  ) => {
     const award = this.engine.registerGemCollected(id)
+    this.collection.syncV1(this.engine.getState())
+    if (award.newlyUnlockedAct === 2) this.collection.unlockMission('2-1')
+    if (award.newlyUnlockedAct === 3) this.collection.unlockMission('3-1')
+    if (award.newlyUnlockedAct === 4) this.collection.unlockMission('3-4')
+
+    const portal = this.portals.getActiveCavePortal()
+    const surface: SurfaceKind = portal?.surfaceKind ?? 'wall'
+    const isKeystone = KEYSTONE_GEM_IDS.includes(id)
+    this.dropCtx.baseGemId = id
+    this.dropCtx.surface = surface
+    this.dropCtx.lightPhase = this.lightPhase
+    this.dropCtx.tideFlash = fromTide || this.tide.isFlashActive
+    this.dropCtx.isPeekSecret = fromPeek
+    this.dropCtx.missionId = this.missions.currentSpec.id
+    this.dropCtx.guaranteeExactBaseGem = isKeystone && this.engine.getState().gemCounts[id] <= 2
+    const roll = this.collection.rollMineralDrop(this.dropCtx)
+
     this.last = id
+    this.lastShiny = roll.isShiny
+    this.inspectRelicId = null
+    this.lastRoll = roll
     this.total++
     this.feedback.playGemCollect(chain, id, 'left')
     this.effects.collect(at)
     this.lens = 1
+
+    const mSpec = MINERAL_BY_ID[roll.mineralId]
     if (award.newlyUnlockedAct === 2)
       this.message('获得主晶 #1 星云紫晶！腰部/桌面画圈唤罗盘 · 脚下画圈开深井', 7)
-    if (award.newlyUnlockedAct === 3)
-      this.message('工具升至二阶（二连弹跳飞锤 + 8颗极速涡流）！抬头画圈开启午夜星穹', 7)
-    if (award.newlyUnlockedAct === 4) {
+    else if (award.newlyUnlockedAct === 3)
+      this.message('工坊解锁二阶进阶！抬头画圈开启午夜星穹（可随时在工坊升至四阶）', 7)
+    else if (award.newlyUnlockedAct === 4) {
       this.portals.setGrandReady(true)
       this.awaitingWall = true
       this.message('三枚主晶齐聚！终极星门已开启 · 对准星门扣右扳机跃入矿车大圣殿', 8)
+    } else if (roll.isShiny || roll.isNewCrown || roll.isNewDiscovery) {
+      const badgeTag =
+        (roll.isShiny ? '✦异色闪光 ' : '') +
+        (roll.isGiantCrown ? '👑巨型金冠 ' : roll.isMiniCrown ? '👑迷你金冠 ' : '') +
+        (roll.isNewDiscovery ? '【新图鉴】' : '')
+      this.message(badgeTag + mSpec.name + ' · ' + roll.carat.toFixed(2) + ' ct (+' + roll.oreCurrencyEarned + '矿点)', 4.2)
     }
+
+    this.missions.onGemCollected(id, roll, chain)
+    this.applyWorkshopToSystems()
+    this.schedulePersist()
+  }
+
+  private schedulePersist = () => {
     if (!this.saving) {
       this.saving = true
       queueMicrotask(this.persist)
@@ -112,13 +204,81 @@ export class QuarryPlay {
 
   private persist = () => {
     this.saving = false
-    this.writeFailed = !this.storage.save(this.engine)
+    const v1Ok = this.storage.save(this.engine)
+    const v2Ok = this.storageV2.save(this.collection.getState(), this.engine)
+    this.writeFailed = !(v1Ok && v2Ok)
     this.syncBeacon()
+    this.onStateChange?.()
   }
 
   private onHit = (node: MineableNodeState, step: number) => {
     if (this.pendingHit < 0 || (node.fractured && !this.breaking)) this.pendingHit = step
     this.breaking ||= node.fractured
+  }
+
+  private onNodeStruck = (
+    nodeIndex: number,
+    trait: OrePhaseTrait,
+    fractured: boolean,
+    isPeek: boolean,
+    inTide: boolean,
+  ) => {
+    this.missions.onOreAction(trait, fractured, inTide)
+
+    // 1-4 Harmonic Crystal Pillar Puzzle 1 -> 2 -> 3!
+    if (this.missions.isHarmonicActive) {
+      const res = this.missions.onHarmonicPillarHit(nodeIndex)
+      if (res === 'step') {
+        this.feedback.playCatch(this.missions.harmonicProgress)
+        this.message(
+          '♪ 音律晶柱共鸣 (' + this.missions.harmonicProgress + '/3)！继续敲击下一座星轨晶柱',
+          3.4,
+        )
+      } else if (res === 'solved') {
+        this.feedback.playFinaleChord()
+        const relic = this.collection.rollRelicDrop(1, true)
+        if (relic) this.announceRelic(relic)
+        else this.message('★ 音律晶柱 ①→②→③ 共鸣解谜完成！快采得【星云紫晶】通关！', 5.5)
+        this.schedulePersist()
+      } else if (res === 'wrong') {
+        this.feedback.playArmorBounce()
+        this.message('♪ 音律晶柱序纹重置 · 关灯🌙按 ①→②→③ 顺序敲击三座晶柱！', 4)
+      }
+    }
+
+    // Ancient Relic blind-box drops on shattering deep veins, peek secrets, or tide-flash ores!
+    if (fractured && (isPeek || inTide || this.mine.shaft)) {
+      const chapter = this.missions.currentSpec.chapter
+      const relic = this.collection.rollRelicDrop(chapter, isPeek)
+      if (relic) {
+        this.announceRelic(relic)
+        this.schedulePersist()
+      }
+    }
+  }
+
+  private onThrowEvent = (
+    charged: boolean,
+    perfectCatch: boolean,
+    ricochetTargets: number,
+    dodgeCrit: boolean,
+  ) => {
+    this.missions.onThrowEvent(charged, perfectCatch, ricochetTargets, dodgeCrit)
+  }
+
+  private announceRelic(roll: RelicDropRoll) {
+    this.lastRelicRoll = roll
+    this.inspectRelicId = roll.relicId
+    const spec = RELIC_BY_ID[roll.relicId]
+    this.feedback.playPeekFound()
+    this.message(
+      '🏺 古代遗物盲盒' +
+        (roll.isNewDiscovery ? '【新收藏】' : '') +
+        '：' +
+        spec.name +
+        '！按住 V / 左握掌心 360° 赏玩',
+      5.5,
+    )
   }
 
   private onCatch = (chain: number) => {
@@ -136,7 +296,8 @@ export class QuarryPlay {
       this.message('☀ 双相霜壳已融化！按 B / 左手 X 关灯🌙一锤破荧光核！', 4.5)
     } else if (kind === 'peek_found') {
       this.feedback.playPeekFound()
-      this.message('✦ 探头发现死角秘宝！甩锤击碎可获得额外宝石！', 4.2)
+      this.missions.onPeekSecretDiscovered()
+      this.message('✦ 探头发现死角秘宝！甩锤击碎可获得珍稀矿石与古代遗物！', 4.5)
     } else {
       this.feedback.playArmorBounce()
       if (kind === 'need_day') this.message('☀ 日光折射矿 · 按 B / 左手 X 开灯显形（或蓄力破甲）！', 3.4)
@@ -176,6 +337,36 @@ export class QuarryPlay {
     if (!c.alive) this.effects.collect(at, true)
   }
 
+  private onCritterDefeated = (speciesId: CritterSpeciesId, isRare: boolean, at: T.Vector3) => {
+    this.collection.recordCritterEncounter(speciesId, true)
+    this.missions.onCritterDefeated(speciesId)
+    if (isRare) {
+      const spec = CRITTER_BY_ID[speciesId]
+      this.collection.addCurrency(15)
+      this.effects.collect(at, true)
+      const relic = this.collection.rollRelicDrop(this.missions.currentSpec.chapter, true)
+      if (relic) {
+        this.announceRelic(relic)
+      } else {
+        this.feedback.playFinaleChord()
+        this.message('★ 奇遇击落【' + spec.name + '】！爆满稀有奇晶与 +15 矿点！', 5.5)
+      }
+    }
+    this.schedulePersist()
+  }
+
+  private onRareAppeared = (speciesId: CritterSpeciesId) => {
+    const spec = CRITTER_BY_ID[speciesId]
+    this.collection.recordCritterEncounter(speciesId, false)
+    this.feedback.playPeekFound()
+    this.message('★ 罕见奇遇【' + spec.name + '】现身！停留短暂，速速击落爆珍稀矿与古物！', 5.5)
+  }
+
+  private onRareFled = (speciesId: CritterSpeciesId) => {
+    const spec = CRITTER_BY_ID[speciesId]
+    this.message('【' + spec.name + '】闪身钻回裂隙深处了 · 下次抓紧机会！', 3.4)
+  }
+
   private onShieldBounce = (_c: CritterState, shield: CritterShieldKind) => {
     this.feedback.playArmorBounce()
     this.message(
@@ -189,7 +380,13 @@ export class QuarryPlay {
   private onOrbParried = (at: T.Vector3) => {
     this.feedback.playParry()
     this.effects.collect(at, true)
-    this.message('✦ 甩锤弹反晶球！能量球高速反杀晶怪并破盾！', 3.4)
+    this.missions.onOrbParried()
+    this.message(
+      this.swarm.parryBonusDrops
+        ? '✦ Ⅲ阶弹反反杀！能量球轰破护盾并爆出双倍宝石！'
+        : '✦ 甩锤弹反晶球！能量球高速反杀晶怪并破盾！',
+      3.4,
+    )
   }
 
   private onOrbDodged = () => {
@@ -198,6 +395,7 @@ export class QuarryPlay {
 
   private onOrbHitPlayer = () => {
     this.feedback.playArmorBounce()
+    this.missions.onPlayerHitByOrb()
     this.message('被慢速晶球擦中 · 左右侧身或甩锤迎面弹反！', 2.4)
   }
 
@@ -219,7 +417,31 @@ export class QuarryPlay {
   private onDodgeSuccess(label: string) {
     this.motion.triggerDodgeInspiration()
     this.feedback.playDodgeInspire()
-    this.message('⚡ ' + label + '成功！0.8s 灵感充能 · 下锤暴击 + 二连弹跳！', 2.6)
+    const dur = V2_PHASE2_CONFIG.DODGE_CHRONO_SECONDS[this.motion.dodgeChronoLevel]!
+    this.message('⚡ ' + label + '成功！' + dur.toFixed(1) + 's 灵感充能 · 下锤暴击 + 弹跳连碎！', 2.6)
+  }
+
+  private onMissionSettlement = (settlement: MissionSettlement) => {
+    this.feedback.playFinaleChord()
+    if (settlement.bonusRelic) {
+      this.inspectRelicId = settlement.bonusRelic.relicId
+      this.lastRelicRoll = settlement.bonusRelic
+    }
+    const starText = '★'.repeat(settlement.stars) + '☆'.repeat(3 - settlement.stars)
+    this.message(
+      '🎉 关卡 ' +
+        settlement.missionId +
+        '「' +
+        settlement.title +
+        '」完成 ' +
+        starText +
+        ' (+' +
+        settlement.rewardOres +
+        '矿点)',
+      6.5,
+    )
+    this.schedulePersist()
+    this.onMissionSettled?.(settlement)
   }
 
   constructor(
@@ -227,32 +449,65 @@ export class QuarryPlay {
     readonly portals: StencilPortalRenderer,
   ) {
     scene.add(this.effects.root, this.swarm.root)
-    const s = this.storage.load(this.engine)
+    const v2 = this.storageV2.load(this.engine)
+    this.collection.loadState(v2)
+    this.missions.syncFromSave()
+    const s = this.engine.getState()
     for (const id of GEM_IDS) this.total += s.gemCounts[id]
     this.portals.setGrandReady(s.currentAct === 4)
+    this.portals.setDeskViewMode(v2.deskViewMode)
+    this.applyWorkshopToSystems()
+
     this.swarm.onShoot = this.shoot
     this.swarm.onHit = this.creatureHit
+    this.swarm.onDefeated = this.onCritterDefeated
+    this.swarm.onRareAppeared = this.onRareAppeared
+    this.swarm.onRareFled = this.onRareFled
     this.swarm.onShieldBounce = this.onShieldBounce
     this.swarm.onOrbParried = this.onOrbParried
     this.swarm.onOrbDodged = this.onOrbDodged
     this.swarm.onOrbHitPlayer = this.onOrbHitPlayer
     this.mine.grapple.onCollect = this.onCollect
     this.mine.onHit = this.onHit
+    this.mine.onNodeStruck = this.onNodeStruck
+    this.mine.onThrowEvent = this.onThrowEvent
     this.mine.onCatch = this.onCatch
     this.mine.onChargeReady = this.onChargeReady
     this.mine.onPhaseEvent = this.onPhaseEvent
     this.mine.onCustomThrow = this.onCustomThrow
     this.tide.onWarningTick = this.onTideWarning
     this.tide.onFlip = this.onTideFlip
+    this.missions.onSettlement = this.onMissionSettlement
     this.syncBeacon()
   }
 
-  syncBeacon = () => this.portals.beacon.sync(this.engine.getState(), this.theme)
+  private applyWorkshopToSystems() {
+    const v2 = this.collection.getState()
+    this.mine.workshopHammerTier = v2.hammerWorkshopTier
+    this.mine.phaseRadarLevel = (v2.charms.phase_radar ?? 0) as 0 | 1 | 2
+    this.mine.grapple.workshopTier = v2.grappleWorkshopTier
+    this.motion.dodgeChronoLevel = (v2.charms.dodge_chrono ?? 0) as 0 | 1 | 2
+    this.swarm.parryBonusDrops = v2.hammerWorkshopTier >= 3
+  }
+
+  syncBeacon = () => {
+    this.portals.beacon.sync(this.engine.getState(), this.theme)
+    this.portals.privateGallery.sync(this.collection.getState())
+  }
   get inventory() {
     return this.total
   }
   get recent() {
     return this.last
+  }
+  get recentRoll() {
+    return this.lastRoll
+  }
+  get recentRelicRoll() {
+    return this.lastRelicRoll
+  }
+  get inspectingRelic(): RelicId | null {
+    return this.inspectRelicId
   }
   get swingProgress() {
     return this.swing
@@ -261,10 +516,22 @@ export class QuarryPlay {
     return this.effects.inspecting
   }
   get canInspect() {
-    return this.last !== null
+    return this.last !== null || this.inspectRelicId !== null
   }
   get beaconVisible() {
     return !!this.portals.getDeskBeacon()
+  }
+  get deskViewMode(): DeskViewMode {
+    return this.collection.getState().deskViewMode
+  }
+  get activeSkinIndex(): number {
+    return SKIN_BY_ID[this.collection.getState().activeSkin].shaderIndex
+  }
+  get workshopHammerTier(): WorkshopTier {
+    return this.collection.getState().hammerWorkshopTier
+  }
+  get workshopGrappleTier(): WorkshopTier {
+    return this.collection.getState().grappleWorkshopTier
   }
   get saved() {
     return !this.writeFailed
@@ -287,9 +554,136 @@ export class QuarryPlay {
   get seatedMode() {
     return this.motion.seatedMode
   }
+  get vrCodexPage(): number {
+    return this.xrCodexPage
+  }
+
+  /** VR 左手 Y 键循环弹出/翻页/关闭空间图鉴卡 */
+  cycleVrCodexPage(): number {
+    this.xrCodexPage = (this.xrCodexPage + 1) % 4
+    this.feedback.playChargeReady()
+    return this.xrCodexPage
+  }
+
+  /** 指定某件已发现遗物供左手掌心 360° 赏玩 */
+  selectRelicForInspection(id: RelicId): boolean {
+    if (!this.collection.getState().relics[id]?.discovered) return false
+    this.inspectRelicId = id
+    this.feedback.playChargeReady()
+    this.message('🏺 已捧起【' + RELIC_BY_ID[id].name + '】· 按住 V / 左握 360° 细赏！', 4.5)
+    return true
+  }
+
+  /** 桌面展台一键切换：探险指挥台 ↔ 3D 私人收藏室 */
+  toggleDeskViewMode(eye?: T.Vector3, low = false): DeskViewMode {
+    const next = this.collection.toggleDeskViewMode()
+    this.portals.setDeskViewMode(next)
+    if (eye && !this.beaconVisible) {
+      this.toggleDesk(eye, low)
+    }
+    this.syncBeacon()
+    this.feedback.playChargeReady()
+    this.message(
+      next === 'gallery'
+        ? '🏛 已切换至【3D 私人收藏室】· 展示矿物陈列架、古代遗物台与传说主座！'
+        : '🧭 已切回【探险指挥台】· 查看主晶星阵进度与开灯/关灯徽记',
+      4,
+    )
+    this.schedulePersist()
+    this.onWorld?.()
+    return next
+  }
+
+  /** 工坊升级与涂装装备 API（供 UI 与测试调用） */
+  upgradeHammer() {
+    const res = this.collection.upgradeHammer()
+    if (res.ok) {
+      this.applyWorkshopToSystems()
+      this.feedback.playFinaleChord()
+      this.message('⚒ 飞锤工坊升至 ' + res.newTier + ' 阶！', 4.2)
+      this.schedulePersist()
+    }
+    return res
+  }
+
+  upgradeGrapple() {
+    const res = this.collection.upgradeGrapple()
+    if (res.ok) {
+      this.applyWorkshopToSystems()
+      this.feedback.playFinaleChord()
+      this.message('⚒ 磁吸涡流升至 ' + res.newTier + ' 阶！', 4.2)
+      this.schedulePersist()
+    }
+    return res
+  }
+
+  upgradeCharm(id: CharmId) {
+    const res = this.collection.upgradeCharm(id)
+    if (res.ok) {
+      this.applyWorkshopToSystems()
+      this.feedback.playChargeReady()
+      this.message('✦ 探险护符强化成功！', 3.6)
+      this.schedulePersist()
+    }
+    return res
+  }
+
+  equipSkin(skinId: SkinId) {
+    const ok = this.collection.equipSkin(skinId)
+    if (ok) {
+      this.feedback.playChargeReady()
+      this.message('🎨 已装备收藏涂装【' + SKIN_BY_ID[skinId].name + '】！', 3.5)
+      this.schedulePersist()
+    }
+    return ok
+  }
+
+  setGalleryMineralSlot(slot: 0 | 1 | 2 | 3, mineralId: MineralId | null) {
+    const ok = this.collection.setGalleryMineralSlot(slot, mineralId)
+    if (ok) {
+      this.syncBeacon()
+      this.schedulePersist()
+    }
+    return ok
+  }
+
+  setGalleryRelicSlot(slot: 0 | 1 | 2, relicId: RelicId | null) {
+    const ok = this.collection.setGalleryRelicSlot(slot, relicId)
+    if (ok) {
+      this.syncBeacon()
+      this.schedulePersist()
+    }
+    return ok
+  }
+
+  setGalleryLegendSlot(mineralId: MineralId | null) {
+    const ok = this.collection.setGalleryLegendSlot(mineralId)
+    if (ok) {
+      this.syncBeacon()
+      this.schedulePersist()
+    }
+    return ok
+  }
+
+  selectMission(id: MissionId): boolean {
+    if (!this.missions.selectMission(id)) return false
+    const spec = this.missions.currentSpec
+    // Ensure required surface can be opened when the mission itself is unlocked.
+    const portal = this.portals.getActiveCavePortal()
+    if (portal && portal.surfaceKind === spec.surface) {
+      this.loadCavern()
+    }
+    this.feedback.playChargeReady()
+    this.message('📋 当前任务：' + spec.id + '「' + spec.title + '」· ' + spec.primaryGoalText, 5.2)
+    this.schedulePersist()
+    this.onWorld?.()
+    return true
+  }
 
   toggleSeatedMode() {
     const on = this.motion.toggleSeatedMode()
+    this.collection.setSeatedMode(on)
+    this.schedulePersist()
     this.feedback.playChargeReady()
     this.message(
       on
@@ -308,11 +702,14 @@ export class QuarryPlay {
 
   completeFinale(extraGems = 0) {
     this.engine.completeMinecartRun()
+    this.collection.syncV1(this.engine.getState())
+    this.collection.recordMineral('heart_moonstone', 18.6, false, false, false)
     this.total += 1 + extraGems
     this.last = 'heart_moonstone'
+    this.inspectRelicId = null
     this.feedback.playFinaleChord()
     this.persist()
-    this.message('通关成功！地心月光主晶已点亮，桌面展台永久珍藏 6 大宝石', 8)
+    this.message('通关成功！地心月光主晶已点亮，桌面展台永久珍藏 6 大宝石并解锁传说主座', 8)
     this.onWorld?.()
   }
 
@@ -352,10 +749,23 @@ export class QuarryPlay {
   guidance(xr: boolean, view?: string): GuidanceSnapshot {
     const s = this.engine.getState(),
       portal = this.portals.getActiveCavePortal(),
-      next = this.nextSpatialTarget()
+      next = this.nextSpatialTarget(),
+      mSnap = this.missions.snapshot()
+    if (this.inspecting && this.inspectRelicId) {
+      const rSpec = RELIC_BY_ID[this.inspectRelicId]
+      return {
+        headline: '🏺 ' + rSpec.name + (xr ? ' · 转动手腕 360° 细赏古物' : ' · 移动鼠标旋转，松开 V 收回'),
+        detail: rSpec.lore,
+        control: xr ? '松开左侧握键收回遗物' : '松开 V 收回古代遗物',
+        next,
+      }
+    }
     if (this.inspecting && this.last)
       return {
-        headline: gemNames[this.last] + (xr ? ' · 转动手腕细赏内部流光' : ' · 移动鼠标旋转，松开 V 收回'),
+        headline:
+          gemNames[this.last] +
+          (this.lastShiny ? ' ✦闪光' : '') +
+          (xr ? ' · 转动手腕细赏内部流光' : ' · 移动鼠标旋转，松开 V 收回'),
         detail: '每颗主角宝石都藏着独立的立体折射宇宙',
         control: xr ? '松开左侧握键收回宝石' : '松开 V 收回宝石',
         next,
@@ -376,13 +786,16 @@ export class QuarryPlay {
     }
     if (this.badge)
       return {
-        headline: s.minecartCompleted
-          ? '轻点桌面徽记 · 切换开灯☀/关灯🌙（或进入矿车重温）'
-          : this.lightPhase === 'day'
-            ? '切换至 🌙 关灯荧光相 · 点亮隐形荧光矿脉'
-            : '切换至 ☀ 开灯日光相 · 融化双相霜壳与折射矿',
-        detail: '开灯/关灯可随时自由切换，解锁不同相态的奇晶与破除晶怪护盾',
-        control: xr ? '轻扣右扳机确认切换（或按左手 X）' : '鼠标左键点击确认（或按 B 切相）',
+        headline:
+          this.deskViewMode === 'gallery'
+            ? '轻点展台铭牌 · 切回【探险指挥台】'
+            : s.minecartCompleted
+              ? '轻点桌面徽记 · 切换开灯☀/关灯🌙（按 G 切 3D 收藏室）'
+              : this.lightPhase === 'day'
+                ? '切换至 🌙 关灯荧光相 · 点亮隐形荧光矿脉'
+                : '切换至 ☀ 开灯日光相 · 融化双相霜壳与折射矿',
+        detail: '按 G 一键切换 3D 私人收藏室 · 按 M 任务 · 按 J 图鉴 · 按 U 工坊',
+        control: xr ? '轻扣右扳机确认切换（或按左手 X）' : '鼠标左键点击确认（或按 B 切相 / G 收藏室）',
         next,
       }
     if (this.starGateAimed && portal?.isGrandStarGate)
@@ -395,14 +808,17 @@ export class QuarryPlay {
     if (this.charge >= 1)
       return {
         headline: xr ? '蓄力破甲已满 · 往外轻甩或松开右扳机掷出！' : '蓄力破甲已满 · 松开按键破甲重掷！',
-        detail: '蓄力金光飞锤可贯穿厚壳/双相护盾，并触发二连弹跳击碎邻近矿簇',
+        detail:
+          this.workshopHammerTier >= 4
+            ? 'Ⅳ阶星穹雷神锤：蓄力金光贯穿厚壳并触发【三连物理弹跳】！'
+            : '蓄力金光飞锤可贯穿厚壳/双相护盾，并触发二连弹跳击碎邻近矿簇',
         control: xr ? '轻甩右手或松开右扳机飞出' : '松开左键 / F / 空格破甲掷出',
         next,
       }
     if (this.motion.hasDodgeCrit)
       return {
-        headline: '⚡ 闪避灵感充能中 · 立即甩锤触发暴击二连碎！',
-        detail: '0.8s 灵感暴击窗口：下一锤伤害大增且自动触发二连弹跳',
+        headline: '⚡ 闪避灵感充能中 · 立即甩锤触发暴击弹跳连碎！',
+        detail: '灵感暴击窗口：下一锤伤害大增且自动触发弹跳连击',
         control: xr ? '按住右扳机轻甩掷出暴击飞锤' : '点击 / F / 空格立即甩出暴击飞锤',
         next,
       }
@@ -411,7 +827,7 @@ export class QuarryPlay {
     if (this.expiry > 0 && (this.expiry > 3.2 || !liveLock))
       return {
         headline: this.hint,
-        detail: this.chapterSummary(s.currentAct, s.minecartCompleted),
+        detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
         control: this.defaultControl(xr, s.hammerTier),
         next,
       }
@@ -419,10 +835,10 @@ export class QuarryPlay {
       if (view === '2' && !this.beaconVisible)
         return {
           headline: this.engine.canOpenSurface('desk')
-            ? '在桌面拖出一个圈 · 召唤全息星阵罗盘'
-            : '先在【1 墙面】收集星云紫晶 · 也可按 D 提前预览罗盘',
-          detail: '桌面画圈 → 召唤星阵罗盘，显示 3 枚主晶方位与开灯/关灯徽记',
-          control: '鼠标左键拖圈（不必画得很圆）',
+            ? '在桌面拖出一个圈 · 召唤全息星阵罗盘 / 3D 私人收藏室'
+            : '先在【1 墙面】收集星云紫晶 · 也可按 D/G 预览桌面展台',
+          detail: '桌面支持一键切换【探险指挥台 ↔ 3D 私人收藏室】，自由陈列金冠异色矿与古代遗物',
+          control: '鼠标左键拖圈（或按 G 切换收藏室）',
           next,
         }
       if (view === '3' && portal?.surfaceKind !== 'floor' && (portal?.center[1] ?? 1) > 0.48)
@@ -430,7 +846,7 @@ export class QuarryPlay {
           headline: this.engine.canOpenSurface('floor')
             ? '在脚下画一个圈 · 开启雾霭深井开采【极光海绿晶】'
             : '当前尚未解锁深井 · 先在【1 墙面】采集【星云紫晶】',
-          detail: '深井含定时明暗潮汐与潮汐闪现矿，掷锤采【极光海绿晶】升级二阶工具',
+          detail: '深井含定时明暗潮汐与潮汐闪现矿，掷锤采【极光海绿晶】并解锁第二章任务',
           control: '按住左键画圈 · 点击/F掷锤 · 右键/E极速涡流',
           next,
         }
@@ -439,7 +855,7 @@ export class QuarryPlay {
           headline: this.engine.canOpenSurface('ceiling')
             ? '在天花板画一个圈 · 开启午夜星穹迎接晶怪入侵'
             : '当前尚未解锁星穹 · 先在【3 深井】采集【极光海绿晶】',
-          detail: '星穹晶怪携带暗影盾/耀斑壳并吐出可弹反晶球，击落获【午夜星蓝宝】',
+          detail: '星穹晶怪携带暗影盾/耀斑壳并有罕见黄金财宝蝠奇遇，击落获【午夜星蓝宝】',
           control: '左键画圈 · B切相破盾 · 甩锤弹反晶球 · E脉冲/吸宝',
           next,
         }
@@ -454,7 +870,7 @@ export class QuarryPlay {
             : xr
               ? '第二幕：低头看脚下绿光环 · 按住右握键画圈开启雾霭深井！'
               : '第二幕：按 3 低头在地面画圈，开启雾霭深井开采【极光海绿晶】！',
-          detail: '桌面画圈 = 星阵罗盘导航；地面画圈 = 雾霭深井（含定时明暗潮汐）',
+          detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
           control: xr ? '对准提示光环按住右握键画圈' : '点击顶部【2 桌面】或【3 深井】并拖圈',
           next,
         }
@@ -463,16 +879,16 @@ export class QuarryPlay {
           headline: xr
             ? '第三幕：抬头看头顶蓝星环 · 按住右握键画圈开启午夜星穹！'
             : '第三幕：按 4 抬头在天花板画圈，开启午夜星穹击落晶怪！',
-          detail: '天花板画圈 = 午夜星穹，明暗切相破盾 + 甩锤弹反晶球，获【午夜星蓝宝】',
+          detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
           control: xr ? '抬头对准蓝光环按住右握键画圈' : '点击顶部【4 星穹】并在天花板拖圈',
           next: 'ceiling',
         }
       if (s.currentAct === 4)
         return {
           headline: s.minecartCompleted
-            ? '已通关！随手在墙/桌/地/天画圈重温，或打开星门再坐矿车'
+            ? '已通关！随手画圈刷 30 矿图鉴/12 遗物，或开启星门再坐矿车'
             : '第四幕：在身前画一圈重新展开终极星门，准备跃入矿车大圣殿！',
-          detail: this.chapterSummary(s.currentAct, s.minecartCompleted),
+          detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
           control: xr ? '按住右握键在身前画圈展开星门' : '左键画圈或点击底部【★ 跃入星门】',
           next,
         }
@@ -493,23 +909,27 @@ export class QuarryPlay {
     if (this.mine.grapple.available < 5)
       return {
         headline: '场上宝石已满 · 用左手极速磁吸涡流瞬间清场！',
-        detail: '极速星光涡流可一次连珠吸入 4~8 颗宝石',
+        detail: '极速星光涡流可一次连珠吸入 4~12 颗宝石',
         control: xr ? '按住左扳机射出星光涡流漏斗' : '按住 E 或鼠标右键开启极速涡流',
         next,
       }
     if (this.pullCount)
       return {
         headline: '星光涡流极速吸入 · 正同步牵引 ' + this.pullCount + ' 颗宝石！',
-        detail: this.chapterSummary(s.currentAct, s.minecartCompleted),
+        detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
         control: xr ? '继续按住左扳机连珠吸入 · 左握可细赏' : '按住 E / 右键极速清场 · 按住 V 赏玩',
         next,
       }
     const creature = this.swarm.focus
     if (creature) {
       const shield = this.swarm.isShieldActive(creature)
+      const cSpec = CRITTER_BY_ID[creature.speciesId]
       return {
         headline:
-          (creature.bat ? '锁定水晶蝙蝠 ' : '锁定星晶小蛛 ') +
+          '锁定' +
+          (creature.isRare ? '★奇遇 ' : '') +
+          cSpec.name +
+          ' ' +
           (shield
             ? creature.shield === 'shadow_shield'
               ? '[暗影盾·开灯☀破] '
@@ -518,26 +938,34 @@ export class QuarryPlay {
           '◆'.repeat(creature.hp),
         detail: shield
           ? '按 B / 左手 X 切换明暗破除护盾，或蓄力掷锤 / 甩锤弹反晶球直接破盾！'
-          : '击散晶怪爆出【午夜星蓝宝】（密钥 #3），慢速晶球可侧身闪避或甩锤弹反！',
+          : creature.isRare
+            ? '罕见奇遇停留时间极短！击落必爆稀有矿与古代遗物盲盒！'
+            : '击散晶怪爆出【午夜星蓝宝】（密钥 #3），慢速晶球可侧身闪避或甩锤弹反！',
         control: xr ? '左扳机脉冲 / 右扳机甩锤弹反 · X 切相破盾' : 'E 脉冲 / 点击甩锤弹反 · B 切相破盾',
         next: 'ceiling',
       }
     }
     if (this.mine.flight.active && !this.mine.flight.returning)
       return {
-        headline: this.mine.flight.hasRicochet
-          ? '回旋晶锤二连弹跳！击碎两簇后自动旋回右手'
-          : '回旋晶锤飞出！回手瞬间再甩触发【接锤连段】',
-        detail: '按住 0.4s 泛金光可掷出蓄力破甲重锤，击破厚壳与双相护盾',
+        headline: this.mine.flight.hasTertiary
+          ? 'Ⅳ阶星穹雷神锤 · 三连物理弹跳「一锤三连脆」！'
+          : this.mine.flight.hasRicochet
+            ? '回旋晶锤二连弹跳！击碎两簇后自动旋回右手'
+            : '回旋晶锤飞出！回手瞬间再甩触发【接锤连段】',
+        detail: '按住蓄力泛金光可掷出破甲重锤，击破厚壳与双相护盾',
         control: xr ? '回手瞬间再甩连段 · 左扳机极速涡流吸宝' : '回手瞬间再按 F/点击连段 · E 极速吸宝',
         next,
       }
-    if (portal.surfaceKind === 'ceiling' && this.swarm.count)
+    if (this.swarm.root.visible && this.swarm.count)
       return {
-        headline: '星穹晶怪入侵！剩余 ' + this.swarm.count + ' 只 · 切相破盾 + 弹反晶球',
+        headline:
+          (portal.surfaceKind === 'floor' ? '晶蛛母巢试炼！' : '星穹晶怪入侵！') +
+          '剩余 ' +
+          this.swarm.count +
+          ' 只 · 切相破盾 + 弹反晶球',
         detail: '部分晶怪带有暗影盾(开灯☀破)或耀斑壳(关灯🌙破)，吐出的慢速晶球可甩锤弹反！',
         control: xr ? '左扳机脉冲 · 右扳机甩锤弹反 · X 切相' : 'E 脉冲 · 点击甩锤弹反 · B 切相',
-        next: 'ceiling',
+        next: portal.surfaceKind === 'floor' ? 'floor' : 'ceiling',
       }
     const ore = this.mine.nodes[this.mine.right]
     if (ore && !ore.fractured) {
@@ -565,20 +993,20 @@ export class QuarryPlay {
         detail: !this.mine.isNodeActiveInPhase(ore)
           ? ore.phaseTrait === 'tide_flash'
             ? '等待洞穴明暗潮汐翻相瞬间闪现后击碎，可获额外丰厚晶粒！'
-            : '当前明暗相态未激活：按 B / 左手 X 切换开灯☀/关灯🌙，或蓄力 0.4s 破甲重掷！'
+            : '当前明暗相态未激活：按 B / 左手 X 切换开灯☀/关灯🌙，或蓄力破甲重掷！'
           : ore.isKeystone
             ? '甩锤击碎并用极速涡流吸回这枚主线密钥即可解锁下一幕！'
-            : '轻甩脱手掷锤击碎矿簇，按住 0.4s 蓄力金光可触发破甲与二连弹跳',
+            : '轻甩脱手掷锤击碎矿簇，按住蓄力金光可触发破甲与弹跳连碎',
         control: xr
-          ? '按住右扳机往外轻甩掷锤（按住0.4s蓄力破甲）· X 切相'
-          : '点击 / F / 空格甩锤（长按0.4s破甲）· B 切相',
+          ? '按住右扳机往外轻甩掷锤 · X 切相 · Y 空间图鉴'
+          : '点击 / F / 空格甩锤 · B 切相 · M 任务 / J 图鉴 / U 工坊',
         next,
       }
     }
     if (this.available)
       return {
         headline: xr ? '宝石已爆出！按住左扳机开启极速磁吸涡流' : '宝石已爆出！按住 E 或鼠标右键开启极速涡流',
-        detail: '极速星光涡流漏斗 0.16~0.21s 连珠吸入 4~8 颗宝石，爽感清场！',
+        detail: '极速星光涡流漏斗 0.15~0.21s 连珠吸入 4~12 颗宝石，爽感清场！',
         control: xr ? '按住左扳机连珠吸入 · 左侧握细赏宝石' : '按住 E / 右键极速吸入 · V 赏玩',
         next,
       }
@@ -591,19 +1019,30 @@ export class QuarryPlay {
         control: xr ? '对准星门中心扣动右扳机跃入' : '点击星门中心、按 Enter 或点右下【跃入星门】',
         next: 'gate',
       }
+    if (mSnap.harmonicActive && portal.surfaceKind === 'wall')
+      return {
+        headline:
+          '♪ 1-4 音律晶柱解谜 (' +
+          mSnap.harmonicStep +
+          '/3) · ' +
+          (this.lightPhase === 'night' ? '循星轨光环依序敲击 ①→②→③！' : '按 B/X 关灯🌙显现隐形星轨顺序！'),
+        detail: mSnap.primaryText,
+        control: xr ? '左手 X 关灯显星轨 · 右扳机依序甩锤' : 'B 关灯显星轨 · 点击依序甩锤',
+        next: 'wall',
+      }
     if (portal.surfaceKind === 'floor')
       return {
         headline: xr
           ? '第二幕深井：向下轻甩回旋锤采【极光海绿晶】· 留意明暗潮汐'
           : '第二幕深井：瞄准【极光海绿晶】点击/F 掷锤 · 留意明暗潮汐',
-        detail: '深井周期触发明暗潮汐（提前 3s 边缘预警），翻相瞬间可抢敲潮汐闪现矿',
+        detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
         control: xr ? '右扳机按住轻甩掷锤 · 左扳机极速涡流 · X 随时切相' : '点击/F甩锤 · E极速涡流 · B 切相',
         next: 'floor',
       }
     if (this.mine.empty)
       return {
         headline: '本洞矿脉已采空 · 原地重新画一圈即可刷新全新矿脉',
-        detail: this.chapterSummary(s.currentAct, s.minecartCompleted),
+        detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
         control: xr ? '按住右握键再画一圈' : '左键重新画圈或切换顶部区域按钮',
         next,
       }
@@ -612,8 +1051,8 @@ export class QuarryPlay {
         headline: xr
           ? '第一幕目标：按住右扳机轻甩掷锤，击碎【星云紫晶】'
           : '第一幕目标：点击 / F 脱手甩锤，击碎【星云紫晶】（密钥 #1）',
-        detail: '洞内含日光矿/荧光矿/双相霜壳矿与死角秘宝，可按 B/X 自由切换开灯☀/关灯🌙！',
-        control: xr ? '右扳机按住轻甩掷锤 · 左扳机极速涡流 · X切相 · Y坐姿' : '点击/F甩锤(长按蓄力) · E极速涡流 · B切相 · WASD探头',
+        detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
+        control: xr ? '右扳机轻甩掷锤 · 左扳机极速涡流 · X切相 · Y图鉴' : '点击/F甩锤 · E极速涡流 · B切相 · M任务/J图鉴/U工坊',
         next: 'wall',
       }
     if (s.currentAct === 2)
@@ -625,7 +1064,7 @@ export class QuarryPlay {
           : xr
             ? '第二幕：低头看脚下绿光环 · 按住右握键画圈开启雾霭深井！'
             : '第二幕：按 3 低头在地面画圈，开启雾霭深井寻找【极光海绿晶】！',
-        detail: '桌面画圈 = 星阵罗盘导航；地面画圈 = 雾霭深井，采【极光海绿晶】升级二阶工具',
+        detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
         control: xr ? '对准绿光环按住右握键画圈' : '点击顶部【3 深井】并在地板画圈',
         next,
       }
@@ -634,33 +1073,51 @@ export class QuarryPlay {
         headline: xr
           ? '第三幕：抬头看头顶蓝星环 · 按住右握键画圈开启午夜星穹！'
           : '第三幕：按 4 抬头在天花板画圈，开启午夜星穹击落晶怪！',
-        detail: '天花板画圈 = 午夜星穹，切相破盾 + 甩锤弹反晶球，获【午夜星蓝宝】激活终极星门',
+        detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
         control: xr ? '抬头对准蓝光环按住右握键画圈' : '点击顶部【4 星穹】并在天花板拖圈',
         next: 'ceiling',
       }
     return {
       headline: s.minecartCompleted
-        ? '冒险圆满通关！在桌面展台赏玩 6 大宝石，或随时再坐矿车'
+        ? '冒险圆满通关！在 3D 私人收藏室赏玩珍稀藏品，或重乘矿车'
         : '第四幕：三枚主晶已集齐！面向墙面终极星门准备跃入矿车',
-      detail: '所有四个空间平面均已解锁：墙面矿洞 · 桌面展台 · 地面深井 · 天穹星窟 · 矿车大圣殿',
+      detail: this.missionStatusDetail(mSnap, s.currentAct, s.minecartCompleted),
       control: xr ? '面向星门扣右扳机跃入矿车' : '按 1 面向星门并点击【跃入星门】',
       next,
     }
   }
 
-  private chapterSummary(act: number, completed: boolean) {
-    if (completed) return '已集齐全部 6 大主角宝石 · 可自由切相寻晶、挑战明暗潮汐或重乘矿车'
-    if (act === 1) return '进度 1/4：墙面明暗双相采【星云紫晶】→ 解锁桌面罗盘与雾霭深井'
-    if (act === 2) return '进度 2/4：雾霭深井采【极光海绿晶】→ 升二阶工具并解锁午夜星穹'
-    if (act === 3) return '进度 3/4：午夜星穹破盾弹反得【午夜星蓝宝】→ 开启终极星门'
-    return '进度 4/4：终极星门已就绪 → 跃入全 VR 矿车大圣殿摘取【地心月光主晶】'
+  private missionStatusDetail(
+    mSnap: ReturnType<MissionDirector['snapshot']>,
+    act: number,
+    completed: boolean,
+  ) {
+    if (completed) return '已通关！可按 M 挑战 12 关三星 · 按 J 集齐 30 矿/12 遗物 · 按 G 展示 3D 收藏室'
+    return (
+      '任务 ' +
+      mSnap.missionId +
+      '「' +
+      mSnap.title +
+      '」(' +
+      mSnap.primaryProgress +
+      '/' +
+      mSnap.primaryTarget +
+      ') · ' +
+      (act === 1
+        ? '按 M 任务 / J 图鉴 / U 工坊'
+        : act === 2
+          ? '深井寻晶与明暗潮汐'
+          : act === 3
+            ? '星穹破盾弹反与奇遇'
+            : '终极星门就绪')
+    )
   }
 
   private defaultControl(xr: boolean, tier: ToolTier) {
-    if (!xr) return '左键画圈 · 点击/F甩锤(长按破甲) · E极速涡流 · B切相 · C蹲/Shift跳'
-    return tier === 2
-      ? '右握画圈 · 右扳机按住轻甩(二连弹跳) · 左扳机8颗极速涡流 · X切相 · Y坐姿'
-      : '右握画圈 · 右扳机按住轻甩(0.4s破甲) · 左扳机4颗极速涡流 · X切相 · Y坐姿'
+    if (!xr) return '左键画圈 · 点击/F甩锤 · E极速涡流 · B切相 · M任务/J图鉴/U工坊/G收藏室'
+    return tier === 2 || this.workshopHammerTier >= 2
+      ? '右握画圈 · 右扳机轻甩(弹跳) · 左扳机极速涡流 · X切相 · Y图鉴'
+      : '右握画圈 · 右扳机轻甩(破甲) · 左扳机极速涡流 · X切相 · Y图鉴'
   }
 
   guide(xr: boolean, view?: string) {
@@ -698,15 +1155,22 @@ export class QuarryPlay {
     const gallery = this.portals.gallery
     const isShaft = gallery.name === 'misty_shaft'
     const isDome = gallery.name === 'starlight_dome'
+    const spec = this.missions.currentSpec
+    const matchesMissionSurface =
+      (isShaft && spec.surface === 'floor') ||
+      (isDome && spec.surface === 'ceiling') ||
+      (!isShaft && !isDome && spec.surface === 'wall')
     const initialPhase: LightPhase = isDome || gallery.name === 'twilight_mine' ? 'night' : 'day'
     this.theme = initialPhase === 'day' ? 'sunlit_canyon' : 'twilight_mine'
-    this.tide.configure(isShaft || isDome, initialPhase)
+    const tideOn = isShaft || isDome || (matchesMissionSurface && spec.tideEnabled)
+    this.tide.configure(tideOn, initialPhase, matchesMissionSurface ? spec.tideIntervalSec : undefined)
     this.portals.setTideWarning(0)
     this.mine.bind(gallery.sites, gallery.state, root.matrixWorld, isShaft, gallery.phase)
     this.mine.setLightPhase(initialPhase, false)
     this.swarm.clear()
     this.swarm.setLightPhase(initialPhase)
-    this.invasion = isDome
+    // Deploy invasion in Starlight Dome OR in Mission 2-4 Brood Spider Trial inside Misty Shaft!
+    this.invasion = isDome || (isShaft && matchesMissionSurface && spec.bossTrial === 'brood_spider')
     this.ready = false
   }
 
@@ -716,12 +1180,14 @@ export class QuarryPlay {
     if (surface === 'wall') this.awaitingWall = false
     if (surface === 'desk') {
       this.normal.fromArray(this.portals.getDeskBeacon()!.normal).normalize()
-      this.portals.beacon.align(eye, this.normal)
+      this.portals.alignDesk(eye, this.normal)
       this.syncBeacon()
       this.message(
-        this.engine.getState().minecartCompleted
-          ? '通关成功！6 大主角宝石永久典藏展台已落成，随时可重温矿车'
-          : '星阵罗盘已召唤！点击徽记可随时切换开灯☀/关灯🌙',
+        this.deskViewMode === 'gallery'
+          ? '🏛 3D 私人收藏室已展开！按 G 切回指挥台 · 按 U 自定义陈列展位'
+          : this.engine.getState().minecartCompleted
+            ? '通关成功！6 大主角宝石永久典藏展台已落成 · 按 G 切换 3D 私人收藏室'
+            : '星阵罗盘已召唤！点击徽记切明暗 · 按 G 切换 3D 私人收藏室',
         6,
       )
     } else {
@@ -770,6 +1236,15 @@ export class QuarryPlay {
     )
   }
 
+  /** 点击桌面展台前方铭牌（指挥台模式下切明暗，收藏室模式下切回指挥台） */
+  activateDeskBadge(onCommandToggle: () => void) {
+    if (this.deskViewMode === 'gallery') {
+      this.toggleDeskViewMode()
+      return
+    }
+    onCommandToggle()
+  }
+
   resetRoom() {
     this.mine.clear()
     this.swarm.clear()
@@ -784,7 +1259,11 @@ export class QuarryPlay {
   }
 
   resetProgress() {
-    this.writeFailed = !this.storage.reset(this.engine)
+    this.writeFailed = !this.storageV2.reset(this.engine)
+    this.collection.reset(this.engine.getState())
+    this.missions.syncFromSave()
+    this.portals.setDeskViewMode('command')
+    this.applyWorkshopToSystems()
     this.resetRoom()
     this.portals.closePortal('desk')
     this.portals.setGrandReady(false)
@@ -793,8 +1272,14 @@ export class QuarryPlay {
     else if (previous) this.portals.closePortal(previous.surfaceKind)
     this.total = 0
     this.last = null
+    this.lastShiny = false
+    this.inspectRelicId = null
+    this.lastRoll = null
+    this.lastRelicRoll = null
+    this.xrCodexPage = 0
     this.syncBeacon()
-    this.message(this.writeFailed ? '已重置本局 · 浏览器未允许写入' : '已重置存档，重新开始寻晶之旅！')
+    this.onStateChange?.()
+    this.message(this.writeFailed ? '已重置本局 · 浏览器未允许写入' : '已重置全部 V1/V2 存档，重新开始寻晶之旅！')
   }
 
   private launch() {
@@ -946,9 +1431,26 @@ export class QuarryPlay {
       this.portals.root.updateWorldMatrix(true, false)
       this.mine.place(this.portals.root.matrixWorld)
       this.ready = portal.openProgress > 0.78
+      if (this.ready) this.missions.update(dt)
       if (this.ready && this.invasion) {
         this.invasion = false
-        this.swarm.deploy(this.eye, this.mine.center, this.mine.normal, portal.radius)
+        const spec = this.missions.currentSpec
+        const matchWave =
+          (portal.surfaceKind === 'ceiling' && spec.surface === 'ceiling') ||
+          (portal.surfaceKind === 'floor' && spec.bossTrial === 'brood_spider')
+        const fortune = this.collection.getState().charms.fortune_charm ?? 0
+        const rareChance = V2_PHASE2_CONFIG.FORTUNE_RARE_CRITTER_CHANCE[fortune]!
+        const allowRandomRare = !matchWave && (state.currentAct >= 4 || fortune > 0)
+        const rareRoll = allowRandomRare && Math.random() < rareChance ? Math.random() : -1
+        this.swarm.deploy(
+          this.eye,
+          this.mine.center,
+          this.mine.normal,
+          portal.radius,
+          matchWave ? spec.critterWave : null,
+          matchWave ? spec.bossTrial : 'none',
+          rareRoll,
+        )
       }
     } else this.ready = false
 
@@ -979,7 +1481,9 @@ export class QuarryPlay {
     right.root.updateWorldMatrix(true, true)
     this.hammer.fromArray(HAMMER_TIP).applyMatrix4(right.root.matrixWorld)
     this.muzzle.set(0, 0.146, 0).applyMatrix4(left.tool.matrixWorld)
-    this.badge = !!r && this.portals.beacon.hitsBadge(r)
+    this.badge =
+      !!r &&
+      (this.portals.beacon.hitsBadge(r) || this.portals.privateGallery.hitsBadge(r))
     this.portals.beacon.highlight(this.badge)
     this.mine.focus(this.ready && !this.badge ? r : null, this.ready ? l : null)
     this.starGateAimed = !!r && !this.badge && this.hitsStarGate(r)
@@ -1014,26 +1518,38 @@ export class QuarryPlay {
     fx.aimEnabled = !!r && !this.badge && !inspect
     fx.showPointer = fx.aimEnabled && trigger
     if (r && fx.showPointer) r.at(1.48, fx.pointer)
+    const mSnap = this.missions.snapshot()
+    fx.harmonicActive = this.ready && portal?.surfaceKind === 'wall' && mSnap.harmonicActive
+    fx.harmonicStep = mSnap.harmonicStep
+    fx.harmonicNightRevealed = this.lightPhase === 'night' || this.mine.phaseRadarLevel >= 2
+
     const hammer = right.tool.children[0] as T.Mesh<T.BufferGeometry, T.ShaderMaterial>
     const lens = left.tool.children[0] as T.Mesh<T.BufferGeometry, T.ShaderMaterial>
     this.charge = Math.max(this.mine.charge, desktopCharge)
     fx.charge = this.charge
     fx.perfectCatchGlow = this.mine.perfectCatchTimer > 0 ? Math.min(1, this.mine.perfectCatchTimer / 0.5) : 0
-    fx.dodgeInspireGlow = this.motion.dodgeBuffTimer > 0 ? Math.min(1, this.motion.dodgeBuffTimer / 0.8) : 0
+    const chronoDur = V2_PHASE2_CONFIG.DODGE_CHRONO_SECONDS[this.motion.dodgeChronoLevel]!
+    fx.dodgeInspireGlow = this.motion.dodgeBuffTimer > 0 ? Math.min(1, this.motion.dodgeBuffTimer / chronoDur) : 0
     const glow = Math.max(
       this.charge * (0.72 + 0.18 * Math.sin(13 * t)),
       fx.dodgeInspireGlow * 0.85,
       fx.perfectCatchGlow * 0.65,
     )
+    const visHammerTier = Math.min(2, this.workshopHammerTier)
+    const visGrappleTier = Math.min(2, this.workshopGrappleTier)
     hammer.material.uniforms.uStrike!.value = Math.max(this.pulse, this.swing, glow)
-    hammer.material.uniforms.uCrystal!.value = this.charge >= 1 || fx.dodgeInspireGlow > 0.1 ? 2 : state.hammerTier
-    lens.material.uniforms.uCrystal!.value = -state.grappleTier
-    right.tool.material.uniforms.uFitting!.value = state.hammerTier - 1
-    left.tool.material.uniforms.uFitting!.value = 1 - state.grappleTier
-    const show = inspect && !!this.last && !!l && !this.pullCount
+    hammer.material.uniforms.uCrystal!.value = this.charge >= 1 || fx.dodgeInspireGlow > 0.1 ? 2 : visHammerTier
+    lens.material.uniforms.uCrystal!.value = -visGrappleTier
+    right.tool.material.uniforms.uFitting!.value = visHammerTier - 1
+    left.tool.material.uniforms.uFitting!.value = 1 - visGrappleTier
+    const skinIdx = this.activeSkinIndex
+    if (right.tool.material.uniforms.uSkin) right.tool.material.uniforms.uSkin.value = skinIdx
+    if (left.tool.material.uniforms.uSkin) left.tool.material.uniforms.uSkin.value = skinIdx
+
+    const show = inspect && this.canInspect && !!l && !this.pullCount
     const morph = left.mitt.morphTargetInfluences!
     morph[0] = T.MathUtils.damp(morph[0]!, show ? 1 : 0, 18, dt)
-    this.effects.inspect(dt, this.last, show, left.root, drag)
+    this.effects.inspect(dt, this.last, show, left.root, drag, this.inspectRelicId, this.lastShiny)
     left.tool.visible = !this.inspecting
     if (!l) this.mine.grapple.release()
     const active = pull && !this.inspecting

@@ -79,6 +79,7 @@ export class MinecartAdventure {
     detail: '',
     control: '',
   }
+  private cockpitMat: T.ShaderMaterial | null = null
   onSwapScene: ((inCathedral: boolean) => void) | null = null
   onFinished: (() => void) | null = null
 
@@ -90,6 +91,9 @@ export class MinecartAdventure {
     this.cockpit.visible = false
     this.bats.visible = false
     this.overlay.visible = false
+    const hull = this.cockpit.children[0]
+    if (hull instanceof T.Mesh && hull.material instanceof T.ShaderMaterial && hull.material.uniforms?.uSkin)
+      this.cockpitMat = hull.material
     scene.add(this.world.root, this.cockpit, this.bats, this.overlay)
     this.syncTrackCrystals()
   }
@@ -579,6 +583,7 @@ export class MinecartAdventure {
 
     this.cockpit.position.copy(this.cartPosition)
     this.cockpit.quaternion.copy(this.cartQuaternion)
+    if (this.cockpitMat) this.cockpitMat.uniforms.uSkin!.value = this.game.activeSkinIndex
     this.forward.set(0, 0, -1).applyQuaternion(this.cartQuaternion).normalize()
     this.right.set(1, 0, 0).applyQuaternion(this.cartQuaternion).normalize()
     this.up.set(0, 1, 0).applyQuaternion(this.cartQuaternion).normalize()

@@ -229,6 +229,10 @@ export function critters(kind: Species, count = 1) {
     'aShield',
     new T.InstancedBufferAttribute(new Float32Array(count * 2), 2).setUsage(T.DynamicDrawUsage),
   )
+  geo.setAttribute(
+    'aSpecies',
+    new T.InstancedBufferAttribute(new Float32Array(count), 1).setUsage(T.DynamicDrawUsage),
+  )
   const material = new T.ShaderMaterial({
     name: kind,
     uniforms: { uTime: clock, uBrush: { value: brushNoise() } },
@@ -237,7 +241,7 @@ export function critters(kind: Species, count = 1) {
     side: T.DoubleSide,
     forceSinglePass: true,
     vertexShader: `
-      attribute float aPart;
+      attribute float aPart, aSpecies;
       attribute vec3 pigment,shade,aMood;
       attribute vec2 aShield;
       varying vec3 vPaint;
@@ -263,6 +267,18 @@ export function critters(kind: Species, count = 1) {
         if(aPart>.5 && aPart<2.5 && n.z<0.)n=-n;
         float lit=dot(n,normalize(vec3(-.44,.81,.53)));
         vec3 color=mix(shade,pigment,.25+.41*smoothstep(-.25,.04,lit)+.34*smoothstep(.35,.52,lit));
+        // V2 8-species matte hand-painted palettes (species 0 preserves base Crystal Bat / Star Spider 100%).
+        if(aSpecies>.5 && aSpecies<1.5){
+          // Variant 1: Shadow Bat (velvet indigo) / Flare Spider (warm amber-coral)
+          color=mix(color,aPart>2.5||aPart<.5?vec3(.42,.38,.76):vec3(.56,.44,.88),.32);
+        }else if(aSpecies>=1.5 && aSpecies<2.5){
+          // Variant 2: Echo Moth (moon-mint bioluminescence) / Prism Beetle (opalescent sky-violet)
+          color=mix(color,vec3(.52,.91,.86),.42);
+        }else if(aSpecies>=2.5){
+          // Variant 3: Rare Encounter! Golden Treasure Bat / Ore Carrier Spider (warm champagne gold & emerald)
+          float glintWave=.5+.5*sin(uTime*6.4+position.y*8.+position.x*6.);
+          color=mix(color,mix(vec3(.96,.79,.35),vec3(1.,.94,.66),glintWave),.68);
+        }
         vAlpha=aPart==1.?.68:1.;
         float stripe=sin(phase*.33+abs(position.x)*7.+position.y*4.);
         color+=vec3(.049,.098,.102)*smoothstep(.48,.98,stripe)*step(.5,aPart);

@@ -9,6 +9,8 @@ import { HeroCrystalShader } from '../src/shaders/HeroCrystalShader'
 import { glove, hands, hammer, grapple } from '../src/assets/Equipment'
 import { triangles } from '../src/assets/Carving'
 import { Gems } from '../src/assets/Gems'
+import { buildAllRelicMeshes } from '../src/assets/Relics'
+import { PrivateGallery } from '../src/assets/PrivateGallery'
 
 it('keeps explicit allocations out of the application frame loop and tracked updates', () => {
   const paths: Record<string, string[]> = {
@@ -77,6 +79,8 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'onChargeReady',
       'onPhaseEvent',
       'onCustomThrow',
+      'onNodeStruck',
+      'onThrowEvent',
       'onShieldBounce',
       'onOrbParried',
       'onOrbDodged',
@@ -132,6 +136,7 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'resetSwing',
       'impactPrimary',
       'impactSecondary',
+      'impactTertiary',
       'spawnChips',
       'damage',
       'adjacent',
@@ -148,7 +153,9 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
     'gameplay/ImpactBatch': ['begin', 'add', 'flush'],
     'gameplay/BoomerangThrow': ['update', 'pose', 'launch', 'reset'],
     'gameplay/MiningAdventureEngine': ['registerGemCollected'],
+    'gameplay/MissionDirector': ['update', 'snapshot', 'syncSnap'],
     'assets/DeskBeacon': ['hitsBadge', 'highlight'],
+    'assets/PrivateGallery': ['update', 'hitsBadge'],
   }
   const files = readdirSync('src', { recursive: true, encoding: 'utf8' })
     .filter((f) => f.endsWith('.ts'))
@@ -310,7 +317,8 @@ describe('single-pass aperture', () => {
   })
 })
 it('has no inverted hull, outlines, real-time shadow casters or black shading', () => {
-  const props = new T.Group().add(glove('left'), glove('right'), hammer(), grapple())
+  const gallery = new PrivateGallery()
+  const props = new T.Group().add(glove('left'), glove('right'), hammer(), grapple(), gallery.root, ...buildAllRelicMeshes())
   for (const root of [scene, props])
     root.traverse((o) => {
       if (!(o instanceof T.Mesh)) return

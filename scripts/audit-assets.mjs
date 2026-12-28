@@ -206,7 +206,17 @@ try {
   check('crystal_cathedral VR stereo upper bound', vrTris * 2, budget.VR_MAX_TRIANGLES)
 
   // V2 Phase 1 invariants: separate v2 contract, 4-strand hyper-vortex ribbon, dual-phase & tide uniforms, critter shield attribute.
-  const { V2_PHASE1_CONFIG } = await load('types/contracts-v2')
+  const {
+    V2_PHASE1_CONFIG,
+    V2_PHASE2_CONFIG,
+    MINERAL_IDS,
+    RELIC_IDS,
+    CRITTER_SPECIES_IDS,
+    SKIN_IDS,
+    MISSION_IDS,
+    CHARM_IDS,
+    createInitialAdventureSaveV2,
+  } = await load('types/contracts-v2')
   assert.equal(V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T1, 4)
   assert.equal(V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T2, 8)
   assert.ok(V2_PHASE1_CONFIG.VORTEX_FLIGHT_T1 >= 0.15 && V2_PHASE1_CONFIG.VORTEX_FLIGHT_T1 <= 0.22)
@@ -222,12 +232,94 @@ try {
   assert.equal(vortexRibbon.material.uniforms.uLinks.value.length, 4, 'Hyper-vortex ribbon must bind 4 link strands')
   assert.ok(swarm.bats.geometry.getAttribute('aShield'), 'Critter bats must carry aShield instanced attribute')
   assert.ok(swarm.spiders.geometry.getAttribute('aShield'), 'Critter spiders must carry aShield instanced attribute')
+  assert.ok(swarm.bats.geometry.getAttribute('aSpecies'), 'Critter bats must carry aSpecies instanced attribute')
+  assert.ok(swarm.spiders.geometry.getAttribute('aSpecies'), 'Critter spiders must carry aSpecies instanced attribute')
   let tideRim = null
   portals.root.traverse((o) => {
     if (o.isMesh && o.material?.uniforms?.uTideWarn) tideRim = o
   })
   assert.ok(tideRim, 'Portal rim must expose uTideWarn breathing uniform')
   console.log('PASS  V2 Phase 1 invariants (v2 contracts, 4-strand vortex, dual-phase uniforms, critter aShield, tide rim)')
+
+  // V2 Phase 2 invariants & 3D asset budgets: 30 minerals, 12 3D relics, 8 critters, 4 skins, 12 missions, 3D PrivateGallery.
+  assert.equal(MINERAL_IDS.length, 30)
+  assert.equal(RELIC_IDS.length, 12)
+  assert.equal(CRITTER_SPECIES_IDS.length, 8)
+  assert.equal(SKIN_IDS.length, 4)
+  assert.equal(MISSION_IDS.length, 12)
+  assert.equal(CHARM_IDS.length, 3)
+
+  const { relicMesh } = await load('assets/Relics')
+  const { CollectionManager } = await load('gameplay/CollectionCatalog')
+  const relicTris = []
+  for (const id of RELIC_IDS) {
+    const rm = relicMesh(id)
+    assert.equal(rm.children.length, 0, 'Relic must be a single draw call: ' + id)
+    assert.equal(rm.castShadow, false, 'Relic must not cast shadows: ' + id)
+    assert.notEqual(rm.material.side, 1, 'Relic must not use BackSide: ' + id)
+    const tris = triangles(rm)
+    check('relic ' + id, tris, V2_PHASE2_CONFIG.MAX_RELIC_TRIANGLES)
+    relicTris.push({ id, tris })
+  }
+  relicTris.sort((a, b) => b.tris - a.tris)
+  const heaviest3 = [relicTris[0].id, relicTris[1].id, relicTris[2].id]
+
+  // Mount the 3 heaviest relics + 5 gold-crown shiny crystals into 3D PrivateGallery and verify stereo MR worst-case!
+  const colMgr = new CollectionManager(createInitialAdventureSaveV2())
+  for (const m of ['prism_quartz', 'honey_citrine', 'nebula_amethyst', 'aurora_emerald', 'heart_moonstone']) {
+    colMgr.recordMineral(m, undefined, false, true, true)
+  }
+  for (const r of heaviest3) colMgr.grantRelic(r)
+  colMgr.setGalleryMineralSlot(0, 'prism_quartz')
+  colMgr.setGalleryMineralSlot(1, 'honey_citrine')
+  colMgr.setGalleryMineralSlot(2, 'nebula_amethyst')
+  colMgr.setGalleryMineralSlot(3, 'aurora_emerald')
+  colMgr.setGalleryRelicSlot(0, heaviest3[0])
+  colMgr.setGalleryRelicSlot(1, heaviest3[1])
+  colMgr.setGalleryRelicSlot(2, heaviest3[2])
+  colMgr.setGalleryLegendSlot('heart_moonstone')
+  portals.privateGallery.sync(colMgr.getState())
+  portals.setDeskViewMode('gallery')
+  check('3D PrivateGallery draw calls', portals.privateGallery.root.children.length, V2_PHASE2_CONFIG.MAX_GALLERY_DRAW_CALLS, 'draw calls')
+  check('3D PrivateGallery worst-case (3 heaviest relics + 5 crystals)', triangles(portals.privateGallery.root), V2_PHASE2_CONFIG.MAX_GALLERY_TRIANGLES)
+
+  // Verify MR stereo upper bound with twilight_mine + PrivateGallery + harvesting OR heaviest relic 360° inspection
+  portals.openPortal({
+    ...descriptor,
+    surfaceKind: 'wall',
+    isGrandStarGate: true,
+    biome: 'twilight_mine',
+    normal: [0, 0, 1],
+    radius: 1,
+  })
+  const heaviestRelicIdx = RELIC_IDS.indexOf(heaviest3[0])
+  let galleryMaxCalls = 0,
+    galleryMaxTris = 0
+  for (const mode of ['harvesting', 'relic_inspect']) {
+    left.tool.visible = mode === 'harvesting'
+    fx.inspection[GEM_IDS.indexOf('star_sapphire')].visible = false
+    for (let i = 0; i < fx.relicInspection.length; i++) {
+      fx.relicInspection[i].visible = mode === 'relic_inspect' && i === heaviestRelicIdx
+    }
+    let calls = 0,
+      tris = 0
+    scene.traverseVisible((o) => {
+      if (!o.isMesh && !o.isPoints) return
+      const m = o.material
+      assert.ok(!Array.isArray(m), 'Unexpected multi-material object in Gallery MR')
+      assert.equal(o.castShadow, false, 'Realtime shadow caster in Gallery MR: ' + o.name)
+      assert.notEqual(m.side, 1, 'Inverted hull in Gallery MR: ' + m.name)
+      const passes = m.transparent && m.side === 2 && !m.forceSinglePass ? 2 : 1
+      calls += passes
+      if (o.isMesh) tris += passes * trianglesOfMesh(o)
+    })
+    console.log('INFO  twilight_mine + PrivateGallery', mode, calls * 2, 'draws,', tris * 2, 'triangles')
+    galleryMaxCalls = Math.max(galleryMaxCalls, calls * 2)
+    galleryMaxTris = Math.max(galleryMaxTris, tris * 2)
+  }
+  check('twilight_mine + PrivateGallery stereo upper bound', galleryMaxCalls, budget.MR_MAX_DRAW_CALLS, 'draw calls')
+  check('twilight_mine + PrivateGallery stereo upper bound', galleryMaxTris, budget.MR_MAX_TRIANGLES)
+  console.log('PASS  V2 Phase 2 invariants (30 minerals, 12 3D relics, 8 critters, 4 skins, 12 missions, 3D PrivateGallery)')
 } finally {
   await server.close()
 }

@@ -33,6 +33,8 @@ export class WebXRSessionManager {
   private pull = false
   private xDown = false
   private yDown = false
+  private yHold = 0
+  private yLongFired = false
   private badgeSource: XRInputSource | null = null
   private gateSource: XRInputSource | null = null
   private source: XRInputSource | null = null
@@ -132,7 +134,8 @@ export class WebXRSessionManager {
     this.badgeSource = null
     this.gateSource = null
     this.guideKey = ''
-    this.leftGrip = this.trigger = this.pull = this.xDown = this.yDown = false
+    this.leftGrip = this.trigger = this.pull = this.xDown = this.yDown = this.yLongFired = false
+    this.yHold = 0
     this.virtualBody.duck = this.virtualBody.hop = this.virtualBody.peek = false
     this.virtualBody.lean = 0
     this.game?.feedback.setController('left', null)
@@ -269,7 +272,10 @@ export class WebXRSessionManager {
     }
     if (source.handedness !== 'right' || this.source || !space || !this.aim(frame, source, space)) return
     if (this.mode === 'mr_passthrough') {
-      if (this.game?.portals.beacon.hitsBadge(this.ray)) {
+      if (
+        this.game?.portals.beacon.hitsBadge(this.ray) ||
+        this.game?.portals.privateGallery.hitsBadge(this.ray)
+      ) {
         this.badgeSource = source
         return
       }
@@ -319,8 +325,12 @@ export class WebXRSessionManager {
     if (e.inputSource === this.badgeSource) {
       this.badgeSource = null
       const space = this.renderer.xr.getReferenceSpace()
-      if (space && this.aim(e.frame, e.inputSource, space) && this.game?.portals.beacon.hitsBadge(this.ray))
-        this.stroke.toggle()
+      if (
+        space &&
+        this.aim(e.frame, e.inputSource, space) &&
+        (this.game?.portals.beacon.hitsBadge(this.ray) || this.game?.portals.privateGallery.hitsBadge(this.ray))
+      )
+        this.game.activateDeskBadge(() => this.stroke.toggle())
       return
     }
   }
@@ -383,10 +393,23 @@ export class WebXRSessionManager {
           else this.stroke.toggle()
         }
         this.xDown = x
-        // Left Y button toggles Comfort / Seated Mode anytime in VR!
+        // Left Y short-press cycles VR Spatial Codex Card; long-press (>= 0.55s) toggles Comfort/Seated Mode!
         const yBtn = buttons?.[5]?.pressed ?? false
-        if (yBtn && !this.yDown && !inCathedral) {
-          this.game?.toggleSeatedMode()
+        if (!inCathedral) {
+          if (yBtn) {
+            if (!this.yDown) {
+              this.yHold = 0
+              this.yLongFired = false
+            } else {
+              this.yHold += dt
+              if (this.yHold >= 0.55 && !this.yLongFired) {
+                this.yLongFired = true
+                this.game?.toggleSeatedMode()
+              }
+            }
+          } else if (this.yDown && !this.yLongFired) {
+            this.game?.cycleVrCodexPage()
+          }
         }
         this.yDown = yBtn
         grab = this.leftGrip || !!buttons?.[1]?.pressed
@@ -430,6 +453,7 @@ export class WebXRSessionManager {
         const triggerAnalog =
           (buttons?.[0]?.value ?? 0) > 0.35 &&
           !this.game?.portals.beacon.hitsBadge(this.rightRay) &&
+          !this.game?.portals.privateGallery.hitsBadge(this.rightRay) &&
           !this.game?.hitsStarGate(this.rightRay)
         swing =
           !drawing &&
@@ -448,7 +472,8 @@ export class WebXRSessionManager {
       this.stroke.cancel()
     }
     if (!leftTracked) {
-      this.leftGrip = this.pull = this.xDown = this.yDown = false
+      this.leftGrip = this.pull = this.xDown = this.yDown = this.yLongFired = false
+      this.yHold = 0
       this.game?.feedback.setController('left', null)
     }
     if (this.minecart?.active) {

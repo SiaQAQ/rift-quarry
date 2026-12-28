@@ -24,7 +24,13 @@ export const nodeTransform = `
 export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
   return new T.ShaderMaterial({
     name: 'HeroCrystalShader',
-    uniforms: { uTime: clock, uNodeState: { value: state }, uNodePhase: { value: phase } },
+    uniforms: {
+      uTime: clock,
+      uNodeState: { value: state },
+      uNodePhase: { value: phase },
+      uMineralTint: { value: new T.Vector4(1, 1, 1, 0) },
+      uShiny: { value: 0 },
+    },
     vertexShader: `
       ${nodeTransform}
       attribute vec3 core, edge, axis;
@@ -35,7 +41,7 @@ export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
       varying vec3 vWorld, N, p, facets;
       varying vec3 vHit;
       varying vec4 vPhase;
-      varying float gem,alpha;
+      varying float gem,alpha,vShiny;
       void main(){
         vec4 state=uNodeState[int(aNodeIndex)];
         vec4 ph=uNodePhase[int(aNodeIndex)];
@@ -46,11 +52,13 @@ export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
         vec3 local=moveNode(position,state,ph);
         gem=kind;
         alpha=1.;
+        vShiny=0.;
         #ifdef USE_INSTANCING
           local=(instanceMatrix*vec4(position,1.)).xyz;
           basis*=mat3(instanceMatrix);
           gem=aLoot.x;
-          vHit=vec3(0.,0.,aLoot.y*.35);
+          vHit=vec3(0.,0.,min(1.,aLoot.y)*.35);
+          vShiny=step(1.5,aLoot.y);
           vPhase=vec4(0.,1.,0.,0.);
           alpha=aLoot.z;
         #endif
@@ -81,8 +89,9 @@ export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
       varying vec3 vWorld, N, p, facets;
       varying vec3 vHit;
       varying vec4 vPhase;
-      varying float gem,alpha;
-      uniform float uTime;
+      varying float gem,alpha,vShiny;
+      uniform float uTime, uShiny;
+      uniform vec4 uMineralTint;
       float hash(vec2 p){
         vec3 p3=fract(p.xyx*vec3(.1031,.103,.0973));
         p3+=dot(p3,p3.yzx+33.33);
@@ -142,6 +151,15 @@ export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
           col=mix(vec3(.41,.55,.72),vec3(.94,.91,.89),f);
           col+=pearl*.19-.107+belly*.086;
           col=mix(col,vec3(.99,.97,.94),.35*belly);
+        }
+        if(uMineralTint.w>.01){
+          col=mix(col,uMineralTint.rgb*(.65+.45*f),uMineralTint.w);
+        }
+        float shinyAmt=max(uShiny,vShiny);
+        if(shinyAmt>.5){
+          vec3 irid=.55+.45*cos(vec3(0.,2.0,4.1)+uv.x*4.5-uv.y*3.5+uTime*1.4);
+          col=mix(col,mix(irid,vec3(1.,.94,.76),.42),.28+.24*fres);
+          spark+=.35*stars(uv*9.+uTime*.2,.42);
         }
         vec3 bary=smoothstep(vec3(.0),1.2*fwidth(facets),facets);
         float seam=1.-min(bary.x,min(bary.y,bary.z));

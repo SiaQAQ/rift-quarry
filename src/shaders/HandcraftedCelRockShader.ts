@@ -70,6 +70,7 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
       uTime: clock,
       uStrike: { value: 0 },
       uFitting: { value: 0 },
+      uSkin: { value: 0 },
       uPhaseShift: { value: 0 },
       uLightDir: { value: new T.Vector3(-0.49, 0.82, 0.34).normalize() },
       uRimColor: { value: display(p.sun) },
@@ -80,7 +81,7 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
       #include <morphtarget_pars_vertex>
       attribute vec3 pigment, shade;
       attribute float ao;
-      uniform float uFitting;
+      uniform float uFitting, uSkin;
       varying vec3 vWorld, vWorldNormal, uLitColor, uShadowTint;
       varying float vVertexAO;
       varying vec2 vPaint;
@@ -104,13 +105,24 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
           uLitColor=vec3(.99,.847,.48);
           uShadowTint=vec3(.66,.415,.194);
         }
+        // V2 Cosmetic Skins (uSkin: 0=Timber Explorer, 1=Gilded Starlight, 2=Mithril Frost, 3=Aurora Prism)
+        if(uSkin>.5 && uSkin<1.5){
+          uLitColor=mix(uLitColor,vec3(.96,.79,.42),.34);
+          uShadowTint=mix(uShadowTint,vec3(.24,.42,.48),.38);
+        }else if(uSkin>=1.5 && uSkin<2.5){
+          uLitColor=mix(uLitColor,vec3(.78,.89,.96),.42);
+          uShadowTint=mix(uShadowTint,vec3(.38,.49,.65),.44);
+        }else if(uSkin>=2.5){
+          uLitColor=mix(uLitColor,vec3(.56,.91,.84),.36);
+          uShadowTint=mix(uShadowTint,vec3(.44,.38,.68),.42);
+        }
         gl_Position=projectionMatrix*viewMatrix*vec4(vWorld,1.);
       }
     `,
     fragmentShader: `
       uniform sampler2D brushNoise;
       uniform vec3 uLightDir, uRimColor, uFogColor;
-      uniform float uBrushStrength, uOpacity, uStrike,uCrystal,uTime,uPhaseShift;
+      uniform float uBrushStrength, uOpacity, uStrike,uCrystal,uTime,uPhaseShift,uSkin;
       uniform vec2 uFogRange;
       varying vec3 vWorld, vWorldNormal, uLitColor, uShadowTint;
       varying float vVertexAO;
@@ -128,7 +140,8 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
         col=mix(col,uLitColor,band2);
         vec3 viewDir=normalize(cameraPosition-vWorld);
         float rim=pow(1.0-clamp(dot(vWorldNormal,viewDir),0.,1.),3.2)*smoothstep(0.1,0.7,wrapped);
-        col+=uRimColor*rim*0.22+n*1.35;
+        vec3 skinRim=uSkin>2.5?mix(vec3(.5,.95,.88),vec3(.82,.65,1.),.5+.5*sin(uTime*2.1+vPaint.y*5.)):uSkin>1.5?vec3(.78,.92,1.):uSkin>.5?vec3(1.,.88,.52):uRimColor;
+        col+=skinRim*rim*(uSkin>.5?0.3:0.22)+n*1.35;
         if(uPhaseShift>.01){
           // Night phase tint: cool bioluminescent indigo shadow shift while keeping colored lightness >= 16%.
           col=mix(col,col*vec3(.68,.78,.96)+vec3(.04,.06,.11),uPhaseShift*.62);

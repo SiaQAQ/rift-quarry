@@ -2,11 +2,14 @@ import * as T from 'three'
 import { ImpactBatch, Ink } from './ImpactBatch'
 import type { CritterSwarm } from './CritterSwarm'
 import { GEM_IDS, type GemId } from '../types/contracts'
+import { RELIC_IDS, type RelicId } from '../types/contracts-v2'
 import { cradle } from '../assets/Equipment'
 import { Gems } from '../assets/Gems'
+import { buildAllRelicMeshes } from '../assets/Relics'
 import { pixels } from '../shaders/Atmosphere'
 import { CHIP_COUNT, type ResonanceMining } from './ResonanceMining'
-import { LOOT_CAPACITY, MAX_VORTEX_LANES } from './GrapplePulse'
+import { LOOT_CAPACITY, MAX_WORKSHOP_VORTEX_LANES } from './GrapplePulse'
+import { HARMONIC_PILLAR_NODES } from './MissionDirector'
 
 const CAPACITY = CHIP_COUNT + LOOT_CAPACITY
 const STARS = LOOT_CAPACITY * 3 + 8 * 26 + CHIP_COUNT
@@ -60,7 +63,7 @@ function sparkleBatch() {
 }
 
 // None of these objects belongs to the stencilled cave subtree. Their transforms
-// and vertex buffers are reused even at the crest of an 8-gem hyper-vortex pull.
+// and vertex buffers are reused even at the crest of a 12-gem T4 vortex pull.
 export class HarvestEffects {
   readonly root = new T.Group()
   readonly pool = jewels()
@@ -80,6 +83,10 @@ export class HarvestEffects {
   charge = 0
   perfectCatchGlow = 0
   dodgeInspireGlow = 0
+  /** 1-4 Harmonic Crystal Pillar Puzzle visual rune cues rendered in shared ImpactBatch (0 extra draws!) */
+  harmonicActive = false
+  harmonicStep = 0
+  harmonicNightRevealed = false
   private trail = Array.from({ length: 9 }, () => new T.Vector3())
   private cursor = 0
   private samples = 0
@@ -89,6 +96,7 @@ export class HarvestEffects {
   private arcCurr = new T.Vector3()
   private retreat = 0
   readonly inspection = GEM_IDS.map((id) => new Gems().single(id, 0, -0.5).sparkles(0, -0.5, 0, 1).build())
+  readonly relicInspection = buildAllRelicMeshes()
   private pivot = new T.Object3D()
   private pointCount = 0
   private count = 0
@@ -97,13 +105,14 @@ export class HarvestEffects {
   private angle = 0
   private viewSize = 0
   private shown = -1
+  private shownRelic = -1
 
   get inspecting() {
-    return this.shown >= 0
+    return this.shown >= 0 || this.shownRelic >= 0
   }
 
   constructor() {
-    this.root.add(this.pool, this.sparkle, this.wave, ...this.inspection)
+    this.root.add(this.pool, this.sparkle, this.wave, ...this.inspection, ...this.relicInspection)
     this.root.traverse((o) => {
       o.renderOrder = 3
       o.frustumCulled = false
@@ -151,27 +160,54 @@ export class HarvestEffects {
     this.pool.geometry.attributes.aLoot!.setXYZ(this.count++, GEM_IDS.indexOf(id), highlight, alpha)
   }
 
-  inspect(dt: number, id: GemId | null, held: boolean, palm: T.Object3D, drag?: number) {
-    const target = id && held ? 1 : 0
+  /**
+   * 360° 左手掌心赏玩：支持赏玩 6 大主角宝石（含闪光异色光泽）或全部 12 件 3D 古代遗物！
+   */
+  inspect(
+    dt: number,
+    id: GemId | null,
+    held: boolean,
+    palm: T.Object3D,
+    drag?: number,
+    relicId: RelicId | null = null,
+    shinyGem = false,
+  ) {
+    const hasItem = !!(relicId || id)
+    const target = hasItem && held ? 1 : 0
     this.viewSize = T.MathUtils.damp(this.viewSize, target, 16, dt)
     this.angle += dt * 0.74 + (drag ?? 0)
-    const index = this.viewSize > 0.012 && id ? GEM_IDS.indexOf(id) : -1
-    if (index !== this.shown) {
+    const wantRelic = this.viewSize > 0.012 && relicId ? RELIC_IDS.indexOf(relicId) : -1
+    const wantGem = wantRelic < 0 && this.viewSize > 0.012 && id ? GEM_IDS.indexOf(id) : -1
+
+    if (wantGem !== this.shown) {
       if (this.shown >= 0) this.inspection[this.shown]!.visible = false
-      this.shown = index
-      if (index >= 0) {
-        this.inspection[index]!.visible = true
-      }
+      this.shown = wantGem
+      if (wantGem >= 0) this.inspection[wantGem]!.visible = true
     }
-    if (index < 0) return
-    const gem = this.inspection[index]!
-    cradle(gem, palm, this.angle, this.viewSize)
+    if (wantRelic !== this.shownRelic) {
+      if (this.shownRelic >= 0) this.relicInspection[this.shownRelic]!.visible = false
+      this.shownRelic = wantRelic
+      if (wantRelic >= 0) this.relicInspection[wantRelic]!.visible = true
+    }
+
+    if (wantRelic >= 0) {
+      const relic = this.relicInspection[wantRelic]!
+      cradle(relic, palm, this.angle, this.viewSize * 1.15)
+      return
+    }
+    if (wantGem >= 0) {
+      const gem = this.inspection[wantGem]!
+      if (gem.material.uniforms.uShiny) gem.material.uniforms.uShiny.value = shinyGem ? 1 : 0
+      cradle(gem, palm, this.angle, this.viewSize)
+    }
   }
 
   clear() {
     for (let i = 0; i < this.burst.length; i++) this.burst[i]!.age = 1
     for (let i = 0; i < this.inspection.length; i++) this.inspection[i]!.visible = false
+    for (let i = 0; i < this.relicInspection.length; i++) this.relicInspection[i]!.visible = false
     this.shown = -1
+    this.shownRelic = -1
     this.viewSize =
       this.retreat =
       this.swing =
@@ -180,7 +216,8 @@ export class HarvestEffects {
       this.perfectCatchGlow =
       this.dodgeInspireGlow =
         0
-    this.beamPulling = this.showBeacon = false
+    this.beamPulling = this.showBeacon = this.harmonicActive = false
+    this.harmonicStep = 0
     this.pool.visible = this.wave.visible = this.sparkle.visible = false
   }
 
@@ -250,7 +287,6 @@ export class HarvestEffects {
     const n = mine.nodes[mine.right]
     if (this.aimEnabled && n && !n.fractured) {
       if (mine.gripping || this.charge > 0.02) {
-        // Curved dotted boomerang throw arc preview while gripping the hammer!
         this.arcPrev.copy(this.tip)
         for (let seg = 1; seg <= 3; seg++) {
           const u = seg / 3
@@ -271,6 +307,24 @@ export class HarvestEffects {
       fx.add(Ink.aim, this.pointer, 0.044, 0.74, time, 0.004)
     }
 
+    // 1-4 Harmonic Crystal Pillar Puzzle: invisible starlight sequence 1 -> 2 -> 3 revealed in Night phase!
+    if (this.harmonicActive && this.harmonicNightRevealed && mine.count > 4) {
+      const targetIdx = HARMONIC_PILLAR_NODES[Math.min(2, this.harmonicStep)]!
+      const targetNode = mine.nodes[targetIdx]
+      if (targetNode && !targetNode.fractured) {
+        const pulse = 0.72 + 0.24 * Math.sin(time * 4.5)
+        fx.add(Ink.shield, targetNode.world, 0.78 * targetNode.height * mine.scale, pulse, -1, 0.022)
+        fx.add(Ink.aim, targetNode.world, 0.56 * targetNode.height * mine.scale, 0.92, time * 1.6, 0.016)
+      }
+      for (let s = this.harmonicStep; s < 2; s++) {
+        const aNode = mine.nodes[HARMONIC_PILLAR_NODES[s]!]
+        const bNode = mine.nodes[HARMONIC_PILLAR_NODES[s + 1]!]
+        if (aNode && bNode && !aNode.fractured && !bNode.fractured) {
+          fx.add(Ink.guide, aNode.world, 0.005, 0.68, 0, 0.003, 1, bNode.world)
+        }
+      }
+    }
+
     if (this.showBeacon) {
       const pulse = 0.62 + 0.34 * Math.sin(time * 3.8)
       fx.add(Ink.aim, this.guideBeacon, 0.14 + 0.04 * Math.sin(time * 3.8), pulse, time * 1.4, 0.022)
@@ -289,21 +343,20 @@ export class HarvestEffects {
     const target = mine.grapple.target
     if (target && swarm?.focus == null) fx.add(Ink.loot, target.position, 0.095, 0.97, time, 0.021)
 
-    // Left-hand Hyper-Speed Magnetic Vortex: funnel mouth + 5 fast inward-streaming rings + extra T2 strands!
+    // Left-hand Hyper-Speed Magnetic Vortex: funnel mouth + 5 fast inward-streaming rings + extra T2/T3/T4 strands!
     if (this.beamStrength > 0.03) {
       const s = this.beamStrength
       fx.add(Ink.bolt, this.beamEnd, (this.beamPulling ? 0.078 : 0.058) * s, 0.95 * s, time * 2, 0.014)
       fx.add(Ink.absorb, this.beamEnd, (this.beamPulling ? 0.17 : 0.12) * s, 0.86 * s, time * 3, 0.012)
       fx.add(Ink.absorb, this.muzzle, 0.052 * s, 0.78 * s, time * 4)
       for (let k = 0; k < 5; k++) {
-        // Vortex rings rush rapidly FROM the wide funnel mouth BACK into the left palm muzzle!
         const u = 1 - ((time * (this.beamPulling ? 3.8 : 2.5) + k / 5) % 1)
         this.effectPoint.lerpVectors(this.muzzle, this.beamEnd, u)
         const ringAlpha = s * Math.sin(Math.PI * u) * (this.beamPulling ? 0.92 : 0.68)
         fx.add(Ink.absorb, this.effectPoint, 0.024 + 0.115 * u, ringAlpha, time * 3 + k, 0.008)
       }
-      // Render starlight vortex filaments for extra simultaneously pulled gems (lanes 4..7 on T2).
-      for (let lane = 4; lane < MAX_VORTEX_LANES; lane++) {
+      // Render starlight vortex filaments for extra simultaneously pulled gems (lanes 4..11 on T2/T3/T4!).
+      for (let lane = 4; lane < MAX_WORKSHOP_VORTEX_LANES; lane++) {
         const extra = mine.grapple.links[lane]
         if (!extra) continue
         fx.add(Ink.comet, this.muzzle, 0.016, 0.82 * s, time, 0.003, 1, extra.position)
@@ -340,6 +393,14 @@ export class HarvestEffects {
         const rf = Math.max(0, (w.age - w.ricochetTime) / 0.36)
         const rs = 1 - T.MathUtils.smoothstep(rf, 0.2, 1)
         fx.add(Ink.flash, w.ricochetEnd, 0.058, rs, rf, 0.16 + 0.06 * rf)
+        if (w.tertiary >= 0 && !w.tertiaryHit) {
+          fx.add(Ink.trail, w.ricochetEnd, 0.018, 0.92, time, 0, 1, w.tertiaryEnd)
+        }
+      }
+      if (w.tertiaryHit && w.tertiary >= 0) {
+        const tf = Math.max(0, (w.age - w.tertiaryTime) / 0.36)
+        const ts = 1 - T.MathUtils.smoothstep(tf, 0.2, 1)
+        fx.add(Ink.flash, w.tertiaryEnd, 0.064, ts, tf, 0.18 + 0.06 * tf)
       }
     }
 

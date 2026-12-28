@@ -47,6 +47,13 @@ export class DesktopSimulator {
   private lookEuler = new T.Euler(0, 0, 0, 'YXZ')
   private virtualBody: VirtualBodyInput = { duck: false, hop: false, lean: 0, peek: false }
   enabled = true
+  modalOpen = false
+  private chooseView!: (mode: number) => void
+  onHotkey: ((action: 'missions' | 'codex' | 'workshop' | 'gallery' | 'close') => void) | null = null
+
+  selectView(mode: 1 | 2 | 3 | 4) {
+    this.chooseView?.(mode)
+  }
 
   constructor(
     scene: T.Scene,
@@ -80,8 +87,11 @@ export class DesktopSimulator {
       }
       this.refresh()
     }
+    this.chooseView = choose
     for (const b of document.querySelectorAll<HTMLButtonElement>('#views button'))
       b.onclick = () => choose(Number(b.value))
+    const hitsDeskPlaque = (ray: T.Ray) =>
+      game.portals.beacon.hitsBadge(ray) || game.portals.privateGallery.hitsBadge(ray)
     const aim = (e: PointerEvent) => {
       this.mouse.set((e.clientX / innerWidth) * 2 - 1, 1 - (e.clientY / innerHeight) * 2)
       this.ray.setFromCamera(this.mouse, camera)
@@ -107,7 +117,7 @@ export class DesktopSimulator {
     }
     canvas.oncontextmenu = (e) => e.preventDefault()
     canvas.onpointerdown = (e) => {
-      if (!this.enabled || this.pointer !== -1) return
+      if (!this.enabled || this.modalOpen || this.pointer !== -1) return
       this.tabletop = false
       if (!aim(e)) return
       if (e.button === 2) {
@@ -125,7 +135,7 @@ export class DesktopSimulator {
       this.down.set(e.clientX, e.clientY)
       this.travel = 0
       this.mouseCharge = 0
-      this.badge = game.portals.beacon.hitsBadge(this.ray.ray)
+      this.badge = hitsDeskPlaque(this.ray.ray)
       if (this.badge) return
       this.tabletop =
         this.mode === 1 &&
@@ -142,7 +152,7 @@ export class DesktopSimulator {
       stroke.begin(this.point)
     }
     canvas.onpointermove = (e) => {
-      if (!this.enabled) return
+      if (!this.enabled || this.modalOpen) return
       if (game.inspecting) {
         this.turn += e.movementX * 0.017
         return
@@ -169,7 +179,7 @@ export class DesktopSimulator {
       this.mouseCharging = false
       this.mouseCharge = 0
       if (this.badge) {
-        if (tap && game.portals.beacon.hitsBadge(this.ray.ray)) stroke.toggle()
+        if (tap && hitsDeskPlaque(this.ray.ray)) game.activateDeskBadge(() => stroke.toggle())
       } else if (tap && !this.tabletop) {
         stroke.cancel()
         if (game.hitsStarGate(this.ray.ray) && this.minecart?.start()) {
@@ -190,6 +200,16 @@ export class DesktopSimulator {
     canvas.onpointercancel = () => this.cancel()
     window.addEventListener('keydown', (e) => {
       if (!this.enabled || e.altKey || e.metaKey) return
+      if (e.code === 'Escape' && this.modalOpen) {
+        this.onHotkey?.('close')
+        return
+      }
+      if (this.modalOpen) {
+        if (e.code === 'KeyM') this.onHotkey?.('missions')
+        else if (e.code === 'KeyJ') this.onHotkey?.('codex')
+        else if (e.code === 'KeyU') this.onHotkey?.('workshop')
+        return
+      }
       if (e.code === 'Space') e.preventDefault()
       if (e.repeat) return
       // Allow ControlLeft / ControlRight for seated Duck without firing other shortcuts.
@@ -207,6 +227,22 @@ export class DesktopSimulator {
         this.keys.add(e.code)
         return
       }
+      if (e.code === 'KeyM') {
+        this.onHotkey?.('missions')
+        return
+      }
+      if (e.code === 'KeyJ') {
+        this.onHotkey?.('codex')
+        return
+      }
+      if (e.code === 'KeyU') {
+        this.onHotkey?.('workshop')
+        return
+      }
+      if (e.code === 'KeyG') {
+        this.onHotkey?.('gallery')
+        return
+      }
       if (/^Digit[1-4]$/.test(e.code)) choose(Number(e.code.slice(-1)))
       if (e.code === 'Enter' && game.starGateReady && this.minecart?.start()) return
       // T = instant power armor-piercing boomerang throw shortcut
@@ -218,7 +254,7 @@ export class DesktopSimulator {
           this.charge = 0
         }
       }
-      if (e.code === 'KeyV' && !game.canInspect) game.message('先用左手极速涡流收集一颗宝石再赏玩')
+      if (e.code === 'KeyV' && !game.canInspect) game.message('先用左手极速涡流收集一颗宝石或遗物再赏玩')
       if (e.code === 'KeyD') {
         this.dHold = 0
         this.rightward = this.keys.has('KeyW') || this.keys.has('KeyS')
@@ -230,7 +266,7 @@ export class DesktopSimulator {
       this.keys.add(e.code)
     })
     window.addEventListener('keyup', (e) => {
-      if (e.code === 'KeyD' && this.enabled && this.dHold >= 0) {
+      if (e.code === 'KeyD' && this.enabled && !this.modalOpen && this.dHold >= 0) {
         if (!this.rightward && this.dHold < 0.165) {
           game.toggleDesk(this.camera.position, this.mode === 2)
           this.refresh()
@@ -238,7 +274,7 @@ export class DesktopSimulator {
         this.dHold = -1
       }
       if (e.code === this.charging) {
-        if (this.enabled && !this.stroke.active && !game.inspecting)
+        if (this.enabled && !this.modalOpen && !this.stroke.active && !game.inspecting)
           game.manual(this.ray.ray, true, true, this.charge >= 1)
         this.charging = null
         this.charge = 0

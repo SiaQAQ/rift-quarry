@@ -1,7 +1,8 @@
 import * as T from 'three'
 import { critters } from '../assets/Critters'
 import { type CritterState, type GemId, type ToolTier } from '../types/contracts'
-import type { CritterShieldKind, LightPhase } from '../types/contracts-v2'
+import type { CritterShieldKind, CritterSpeciesId, LightPhase } from '../types/contracts-v2'
+import { CRITTER_BY_ID } from './CollectionCatalog'
 import { CRITTER_AIM_COSINE, insideCone, type GrapplePulse } from './GrapplePulse'
 import { Ink, type ImpactBatch } from './ImpactBatch'
 
@@ -10,14 +11,20 @@ export const BAT_COUNT = 2,
 export const PULSE_GAP = [0, 0.365, 0.216] as const
 export const ORB_SPEED = 1.38
 export const PARRIED_ORB_SPEED = 4.8
+export const RARE_FLEE_SECONDS = 14.5
 
 class Creature implements CritterState {
   readonly id: string
   readonly kind: CritterState['kind']
   readonly position: [number, number, number] = [0, 0, 0]
-  readonly rewardGem: GemId = 'star_sapphire'
+  rewardGem: GemId = 'star_sapphire'
   readonly world = new T.Vector3()
   readonly origin = new T.Vector3()
+  speciesId: CritterSpeciesId
+  variantIndex = 0
+  isRare = false
+  isBoss = false
+  fleeTimer = 0
   hp = 0
   alive = false
   flash = 0
@@ -32,6 +39,7 @@ class Creature implements CritterState {
   }
   constructor(index: number) {
     this.kind = index < BAT_COUNT ? 'crystal_bat' : 'crystal_spider'
+    this.speciesId = index === 0 ? 'crystal_bat' : index === 1 ? 'shadow_bat' : index === 2 ? 'crystal_spider' : 'flare_spider'
     this.id = this.kind + '-' + index
   }
 }
@@ -68,6 +76,8 @@ export class CritterSwarm {
   readonly shots = Array.from({ length: 4 }, () => new Shot())
   readonly orbs = Array.from({ length: 4 }, () => new EnergyOrb())
   lightPhase: LightPhase = 'night'
+  /** Workshop T3+ doubles reward loot on parried orb KO! */
+  parryBonusDrops = false
   private pivot = new T.Object3D()
   private anchor = new T.Vector3()
   private normal = new T.Vector3()
@@ -86,6 +96,9 @@ export class CritterSwarm {
   focus: Creature | null = null
   onShoot: ((tier: ToolTier) => void) | null = null
   onHit: ((critter: CritterState, step: number, at: T.Vector3) => void) | null = null
+  onDefeated: ((speciesId: CritterSpeciesId, isRare: boolean, at: T.Vector3) => void) | null = null
+  onRareAppeared: ((speciesId: CritterSpeciesId) => void) | null = null
+  onRareFled: ((speciesId: CritterSpeciesId) => void) | null = null
   onShieldBounce: ((critter: CritterState, shield: CritterShieldKind) => void) | null = null
   onOrbParried: ((at: T.Vector3) => void) | null = null
   onOrbDodged: (() => void) | null = null
@@ -119,7 +132,20 @@ export class CritterSwarm {
     return this.lightPhase === 'day'
   }
 
-  deploy(eye: T.Vector3, center: T.Vector3, normal: T.Vector3, radius: number) {
+  /**
+   * 部署晶怪波次。
+   * - 默认无附加参数时保持 Phase 1 原样（2 蝙蝠含暗影盾 + 2 晶蛛含耀斑壳，完全兼容所有旧测试）；
+   * - 传入 missionWave / bossTrial / rareChance 时支持全部 8 种晶怪、章末试炼与罕见财宝蝠/搬运蛛奇遇。
+   */
+  deploy(
+    eye: T.Vector3,
+    center: T.Vector3,
+    normal: T.Vector3,
+    radius: number,
+    missionWave: readonly CritterSpeciesId[] | null = null,
+    bossTrial: 'none' | 'brood_spider' | 'bat_king' = 'none',
+    rareRoll = -1,
+  ) {
     this.clear()
     this.root.visible = true
     this.anchor.copy(center)
@@ -140,10 +166,46 @@ export class CritterSwarm {
       c.flash = c.size = c.orbWindup = 0
       c.alive = true
       c.age = -0.18 * i
-      c.hp = c.bat ? 2 : 3
-      // Index 1 Bat carries Shadow Shield (break with Day ☀); Index 3 Spider carries Flare Shell (expose in Night 🌙).
-      c.shield = i === 1 ? 'shadow_shield' : i === 3 ? 'flare_shell' : 'none'
       c.shieldBroken = false
+      c.isBoss = false
+      c.isRare = false
+      c.fleeTimer = 0
+      c.rewardGem = bossTrial === 'brood_spider' ? 'aurora_emerald' : 'star_sapphire'
+
+      let species: CritterSpeciesId =
+        i === 0 ? 'crystal_bat' : i === 1 ? 'shadow_bat' : i === 2 ? 'crystal_spider' : 'flare_spider'
+      if (missionWave && missionWave.length > i) {
+        const candidate = missionWave[i]!
+        // Ensure bat slots (0..1) receive flying species and spider slots (2..3) receive spider/beetle species.
+        const spec = CRITTER_BY_ID[candidate]
+        if ((c.bat && spec.visualKind === 'crystal_bat') || (!c.bat && spec.visualKind === 'crystal_spider')) {
+          species = candidate
+        }
+      }
+      // Random rare encounter override when not already a rare slot and rareRoll triggered (0..1 < chance)
+      if (rareRoll >= 0 && !missionWave) {
+        if (i === 0 && rareRoll < 0.5) species = 'golden_treasure_bat'
+        else if (i === 2 && rareRoll >= 0.5) species = 'ore_carrier_spider'
+      }
+
+      const spec = CRITTER_BY_ID[species]
+      c.speciesId = species
+      c.variantIndex = spec.variantIndex
+      c.shield = spec.shieldKind
+      c.hp = spec.baseHp
+      c.isRare = spec.isRareEncounter
+      if (c.isRare) {
+        c.fleeTimer = RARE_FLEE_SECONDS
+        this.onRareAppeared?.(species)
+      }
+      if (bossTrial === 'bat_king' && i === 1) {
+        c.isBoss = true
+        c.hp = 5
+      } else if (bossTrial === 'brood_spider' && i === 2) {
+        c.isBoss = true
+        c.hp = 5
+      }
+
       c.orbCooldown = 3.2 + i * 1.45
       c.origin
         .copy(center)
@@ -217,7 +279,7 @@ export class CritterSwarm {
       }
       c.shieldBroken = true
     }
-    this.applyDamage(c, g, damage)
+    this.applyDamage(c, g, damage, false)
     return true
   }
 
@@ -245,25 +307,48 @@ export class CritterSwarm {
     c.age += dt
     c.flash = Math.max(0, c.flash - dt * 3.97)
     if (c.age < 0) return
+
+    // Rare encounters (Golden Treasure Bat / Ore Carrier Spider) flee swiftly if ignored!
+    if (c.isRare && c.fleeTimer > 0) {
+      c.fleeTimer -= dt
+      if (c.fleeTimer <= 0) {
+        c.alive = false
+        this.count--
+        if (this.focus === c) this.focus = null
+        this.onRareFled?.(c.speciesId)
+        return
+      }
+    }
+
     const t = c.age,
       s = index % 2 ? 1 : -1
     const enter = T.MathUtils.smoothstep(t, 0, c.bat ? 1.54 : 1.04)
     const spread = T.MathUtils.clamp(this.radius, 0.52, 1.05)
+    const speedBoost = c.isRare ? 1.38 : 1
     if (c.bat) {
       this.center.copy(this.eye)
-      const rise = 0.787 + 0.092 * Math.sin(t * 1.23 + s) + 0.038 * s
+      const rise = 0.62 + 0.085 * Math.sin(t * 1.23 * speedBoost + s) + 0.038 * s
       const excess = Math.max(0, this.eye.y + rise - (this.anchor.y - 0.16))
-      this.center.addScaledVector(this.front, 0.232 + 0.092 * Math.sin(t * 0.92 + s) + 0.038 * s + excess)
+      this.center.addScaledVector(
+        this.front,
+        0.56 + 0.092 * Math.sin(t * 0.92 * speedBoost + s) + 0.038 * s + excess,
+      )
       this.center.y = this.eye.y + rise - excess
-      this.center.addScaledVector(this.right, s * (0.327 + 0.149 * spread + 0.065 * Math.sin(t * 0.88 + s)))
+      this.center.addScaledVector(
+        this.right,
+        s * (0.327 + 0.149 * spread + 0.065 * Math.sin(t * 0.88 * speedBoost + s)),
+      )
     } else {
-      const a = s > 0 ? 0.74 + 0.27 * Math.sin(t * 0.71) : 3.99 + 0.27 * Math.sin(t * 0.8 + 0.6)
+      const a =
+        s > 0
+          ? 0.74 + 0.27 * Math.sin(t * 0.71 * speedBoost)
+          : 3.99 + 0.27 * Math.sin(t * 0.8 * speedBoost + 0.6)
       const r = this.radius * (0.93 + 0.055 * Math.sin(t * 1.65))
       this.center
         .copy(this.anchor)
         .addScaledVector(this.right, r * Math.cos(a))
         .addScaledVector(this.along, r * Math.sin(a))
-        .addScaledVector(this.normal, 0.082 + 0.04 * Math.sin(t * 1.53))
+        .addScaledVector(this.normal, 0.044 + 0.004 * Math.sin(t * 1.53))
     }
     c.world.lerpVectors(c.origin, this.center, enter)
     this.facing.subVectors(c.world, this.eye)
@@ -284,17 +369,21 @@ export class CritterSwarm {
         .addScaledVector(this.temp.normalize(), reach)
     }
     c.world.toArray(c.position)
+    const bossScale = c.isBoss ? 1.28 : c.isRare ? 1.12 : 1
     c.size =
-      (c.bat ? 0.13 : 0.142) * T.MathUtils.clamp(distance, 0.81, 1.38) * T.MathUtils.smoothstep(t, 0.0, 0.52)
+      (c.bat ? 0.13 : 0.142) *
+      bossScale *
+      T.MathUtils.clamp(distance, 0.81, 1.38) *
+      T.MathUtils.smoothstep(t, 0.0, 0.52)
 
     // Periodically telegraph and spit slow glowing crystal orbs once fully entered!
-    if (enter >= 0.99) {
+    if (enter >= 0.99 && !c.isRare) {
       c.orbCooldown -= dt
       if (c.orbCooldown <= 0.9 && c.orbCooldown > 0) {
         c.orbWindup = 1 - c.orbCooldown / 0.9
       } else if (c.orbCooldown <= 0) {
         c.orbWindup = 0
-        c.orbCooldown = 4.6 + (index % 2) * 1.1
+        c.orbCooldown = (c.isBoss ? 3.5 : 4.6) + (index % 2) * 1.1
         this.spawnOrb(c, this.eye)
       }
     }
@@ -308,6 +397,7 @@ export class CritterSwarm {
     mesh.geometry.attributes.aMood!.setXYZ(slot, c.flash, c === this.focus ? 1 : 0, index * 2.4)
     const shieldCode = c.shield === 'shadow_shield' ? 1 : c.shield === 'flare_shell' ? -1 : 0
     mesh.geometry.attributes.aShield!.setXY(slot, shieldCode, this.isShieldActive(c) ? 1 : 0)
+    mesh.geometry.attributes.aSpecies!.setX(slot, c.variantIndex)
     this.pivot.updateMatrix()
     mesh.setMatrixAt(mesh.count++, this.pivot.matrix)
   }
@@ -329,7 +419,7 @@ export class CritterSwarm {
     }
   }
 
-  private applyDamage(c: Creature, g: GrapplePulse, amount: number) {
+  private applyDamage(c: Creature, g: GrapplePulse, amount: number, fromParry: boolean) {
     if (!c.alive || (c.hp <= amount && g.available < 5)) return
     c.hp = Math.max(0, c.hp - amount)
     c.flash = 1
@@ -340,17 +430,23 @@ export class CritterSwarm {
       if (this.focus === c) this.focus = null
       this.facing.subVectors(this.eye, c.world).normalize()
       this.center.copy(c.world).addScaledVector(this.facing, -0.334)
-      g.scatter(c.rewardGem, c.world, this.center, this.facing, 0.53, 2, false, this.anchor.y)
+      const bonusMul = (fromParry && this.parryBonusDrops ? 2 : 1) + (c.isRare ? 1 : 0)
+      const keyDrops = Math.min(2 * bonusMul, Math.max(2, g.available - 3))
+      const extraDrops = Math.min(3 * bonusMul, Math.max(3, g.available - keyDrops))
+      g.scatter(c.rewardGem, c.world, this.center, this.facing, 0.53, keyDrops, false, this.anchor.y, c.isRare, c.isRare)
       g.scatter(
         c.bat ? 'prism_quartz' : 'honey_citrine',
         c.world,
         this.center,
         this.facing,
         0.69,
-        3,
+        extraDrops,
         false,
         this.anchor.y,
+        c.isRare,
+        c.isRare,
       )
+      this.onDefeated?.(c.speciesId, c.isRare, c.world)
     }
     this.onHit?.(c, this.combo++ % 5, c.world)
   }
@@ -362,7 +458,7 @@ export class CritterSwarm {
       this.onShieldBounce?.(c, c.shield)
       return
     }
-    this.applyDamage(c, g, 1)
+    this.applyDamage(c, g, 1, false)
   }
 
   private updateOrbs(dt: number, g: GrapplePulse, leanDir: -1 | 0 | 1) {
@@ -377,7 +473,7 @@ export class CritterSwarm {
           o.velocity.subVectors(src.world, o.position).normalize().multiplyScalar(PARRIED_ORB_SPEED)
           if (o.position.distanceToSquared(src.world) <= 0.24 * 0.24 || o.age > 1.2) {
             src.shieldBroken = true
-            this.applyDamage(src, g, 4)
+            this.applyDamage(src, g, 6, true)
             o.active = false
             o.source = null
           }
@@ -426,6 +522,8 @@ export class CritterSwarm {
       this.spiders.geometry.attributes.aMood!.needsUpdate = true
     this.bats.geometry.attributes.aShield!.needsUpdate =
       this.spiders.geometry.attributes.aShield!.needsUpdate = true
+    this.bats.geometry.attributes.aSpecies!.needsUpdate =
+      this.spiders.geometry.attributes.aSpecies!.needsUpdate = true
     this.bats.visible = this.bats.count > 0
     this.spiders.visible = this.spiders.count > 0
     this.updateOrbs(dt, g, leanDir)
@@ -473,6 +571,9 @@ export class CritterSwarm {
     for (let i = 0; i < this.stock.length; i++) {
       const c = this.stock[i]!
       if (!c.alive) continue
+      if (c.isRare) {
+        fx.add(Ink.shield, c.world, c.size * 1.55, 0.85, 1, 0.018)
+      }
       if (c.orbWindup > 0.05) {
         fx.add(Ink.orb, c.world, 0.05 + 0.06 * c.orbWindup, 0.72 * c.orbWindup, time, 0.01)
       }

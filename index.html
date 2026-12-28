@@ -31,13 +31,14 @@
       </div>
       <nav id="tabs" aria-label="藏品分类">
         <button id="gems" class="selected">主角宝石</button><button id="tools">手套与工具</button>
-        <button id="beacon">星阵展台</button><button id="encounter">星穹与矿车</button>
+        <button id="beacon">星阵展台</button><button id="encounter">星穹与矿车</button
+        ><button id="relics">古代遗物</button>
       </nav>
       <nav id="views" aria-label="观察方向">
         <button value="1" aria-pressed="true" title="墙面画圈：开启晨曦/幽蓝洞窟，采【星云紫晶】"><kbd>1</kbd>墙面</button>
-        <button value="2" aria-pressed="false" title="桌面画圈：召唤星阵罗盘与 6 宝石永久展台"><kbd>2</kbd>桌面</button>
-        <button value="3" aria-pressed="false" title="地面画圈：开启雾霭深井，采【极光海绿晶】升二阶工具"><kbd>3</kbd>深井</button>
-        <button value="4" aria-pressed="false" title="天穹画圈：开启午夜星穹，击晶怪得【午夜星蓝宝】开星门"><kbd>4</kbd>星穹</button>
+        <button value="2" aria-pressed="false" title="桌面画圈：召唤星阵罗盘或 3D 私人收藏室"><kbd>2</kbd>桌面</button>
+        <button value="3" aria-pressed="false" title="地面画圈：开启雾霭深井，采【极光海绿晶】"><kbd>3</kbd>深井</button>
+        <button value="4" aria-pressed="false" title="天穹画圈：开启午夜星穹，击晶怪得【午夜星蓝宝】"><kbd>4</kbd>星穹</button>
       </nav>
       <div id="perf" aria-label="实时性能">
         <span><b>–</b>FPS</span><span><b>–</b>DrawCalls</span><span><b>–</b>Triangles</span
@@ -52,6 +53,10 @@
       <p id="guide" role="status"></p>
       <p id="guide-detail"></p>
       <div class="journey-actions">
+        <button id="open-missions" class="pill-btn" title="12 关任务战役 (快捷键 M)">📋任务</button>
+        <button id="open-codex" class="pill-btn" title="探险家藏品志：30 矿物 / 12 遗物 / 8 晶怪 (快捷键 J)">📖图鉴</button>
+        <button id="open-workshop" class="pill-btn" title="4 阶工坊升级与 3D 私人收藏室布展 (快捷键 U)">⚒工坊</button>
+        <button id="gallery-toggle" class="pill-btn" aria-pressed="false" title="一键切换桌面：探险指挥台 ↔ 3D 私人收藏室 (快捷键 G)">🏛收藏室</button>
         <button id="seated-toggle" aria-pressed="false" title="开启后可用手柄 A/B/摇杆与键盘 C/Shift 一键下蹲轻跳">
           舒适坐姿：关
         </button>
@@ -64,6 +69,21 @@
       <p>按住鼠标左键，沿光点画出你的第一道裂隙</p>
     </main>
     <div id="notice" role="status"></div>
+    <div id="mission-settlement" hidden></div>
+    <section id="v2-modal" role="dialog" aria-modal="true" aria-label="探险家战役、图鉴与工坊" hidden>
+      <div class="v2-dialog">
+        <div class="v2-modal-head">
+          <nav id="v2-modal-tabs">
+            <button data-tab="missions" class="selected">📋 12关任务</button>
+            <button data-tab="codex">📖 探险家藏品志</button>
+            <button data-tab="workshop">⚒ 工坊与3D收藏室</button>
+          </nav>
+          <span id="v2-header-stats"></span>
+          <button id="v2-close" aria-label="关闭窗口">✕</button>
+        </div>
+        <div id="v2-modal-body"></div>
+      </div>
+    </section>
     <footer>
       <div id="biome">
         <i></i>
@@ -84,20 +104,20 @@
             <path d="M2 7Q2 2 7 2v5Z" fill="currentColor" /></svg
           >画圈</span
         >
-        <span title="点击 / F / 空格脱手回旋掷锤，长按 0.4s 蓄力金光破甲"
+        <span title="点击 / F / 空格脱手回旋掷锤，长按蓄力金光破甲，Ⅳ阶三连弹跳"
           ><kbd>F</kbd><span id="strikeVerb">甩锤·蓄力</span></span
         ><span><kbd>E</kbd>极速涡流</span><span><kbd>V</kbd>赏玩</span>
-        <span><kbd>D</kbd>信标</span><span title="C下蹲躲晶雾 · Shift轻跳跃冲击波 · WASD探头侧身"><kbd>C</kbd>蹲 <kbd>Shift</kbd>跳</span>
+        <span><kbd>D</kbd>信标</span><span title="C下蹲 · Shift轻跳 · M任务 · J图鉴 · U工坊 · G收藏室"><kbd>C</kbd>蹲 <kbd>Shift</kbd>跳</span>
         <button id="change"><kbd>B</kbd><span id="light-label">☀开灯</span></button>
         <button id="launch-cathedral" hidden>★ 跃入星门</button>
         <button id="speed-toggle" hidden>速度：标准观光</button>
         <button id="enter" aria-describedby="xr-controls">进入 MR</button>
         <div id="xr-controls" role="tooltip">
-          <strong>Quest 3S 手柄（V2 脱手掷锤 + 极速涡流 + 坐姿模式）</strong>
-          <div>右握键(Grip)按住空中画圈开裂隙 · 左握键赏玩宝石</div>
-          <div>右扳机按住轻甩脱手掷锤（按住 0.4s 金光破甲 · 回手再甩连段 · 可弹反晶球）</div>
-          <div>左扳机按住开启极速磁吸涡流（4~8 颗连珠吸入）/ 脉冲射击</div>
-          <div>左 X 切换开灯☀/关灯🌙 · 左 Y 切换舒适坐姿模式（右B/摇杆下蹲 · 右A/摇杆上跳）</div>
+          <strong>Quest 3S 手柄（V2 脱手掷锤 + 4 阶工坊 + 空间图鉴）</strong>
+          <div>右握键(Grip)按住空中画圈开裂隙 · 左握键 360° 赏玩宝石/古代遗物</div>
+          <div>右扳机按住轻甩脱手掷锤（蓄力破甲 · Ⅳ阶三连弹跳 · 可弹反晶球）</div>
+          <div>左扳机按住开启极速磁吸涡流（4~12 颗全屏清场）/ 脉冲射击</div>
+          <div>左 X 切换开灯☀/关灯🌙 · 轻按左 Y 弹出空间图鉴卡 · 长按左 Y 切换舒适坐姿</div>
         </div>
       </div>
       <div class="bar" id="review">

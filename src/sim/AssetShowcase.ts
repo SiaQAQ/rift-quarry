@@ -1,5 +1,6 @@
 import * as T from 'three'
 import { GEM_IDS, KEYSTONE_GEM_IDS } from '../types/contracts'
+import { RELIC_IDS } from '../types/contracts-v2'
 import { DeskBeacon } from '../assets/DeskBeacon'
 import { MiningAdventureEngine } from '../gameplay/MiningAdventureEngine'
 import { Gems } from '../assets/Gems'
@@ -8,6 +9,8 @@ import { glove, grapple, hammer, cradle } from '../assets/Equipment'
 import { critters } from '../assets/Critters'
 import { sampleRock } from '../assets/Cavern'
 import { minecartCockpit } from '../assets/Cathedral'
+import { relicMesh } from '../assets/Relics'
+import { RELIC_BY_ID } from '../gameplay/CollectionCatalog'
 
 const names = ['虹光棱晶', '晨曦蜜黄晶', '星云紫晶', '极光海绿晶', '午夜星蓝宝', '地心月光主晶']
 const props = ['左手 · 帆布手套', '右手 · 帆布手套', '手工水晶锤', '木铜光索器', '晨曦切面岩', '幽蓝切面岩']
@@ -105,19 +108,29 @@ export class AssetShowcase {
       mount(critters('crystal_bat'), 1.47, 0.05, 0.025, -0.087),
       mount(critters('crystal_spider'), 1.19, -0.061, 0.177, 0.14),
     ])
+    // Trays 6 & 7: 12 Independent 3D Low-Poly Ancient Relics (Page 1: 1..6, Page 2: 7..12)
+    this.trays.push(
+      RELIC_IDS.slice(0, 6).map((id) => mount(relicMesh(id), 0.92, 0, 0.12, 0.25)),
+    )
+    this.trays.push(
+      RELIC_IDS.slice(6, 12).map((id) => mount(relicMesh(id), 0.92, 0, 0.12, 0.25)),
+    )
     for (const tray of this.trays) scene.add(...tray)
     document.body.classList.add('showcase')
     const link = document.querySelector<HTMLAnchorElement>('#link')!
     link.href = '?sim=1'
     link.innerHTML = '返回晶窟 <em>↗</em>'
-    const button = (id: string) => document.querySelector<HTMLButtonElement>('#' + id)!
-    button('tools').onclick = () => this.switchTray(2)
-    button('beacon').onclick = () => this.switchTray(4)
-    button('encounter').onclick = () => this.switchTray(5)
-    button('gems').onclick = () => this.switchTray(0)
-    button('back').onclick = () => this.switchTray(this.tray)
-    button('form').onclick = () => {
-      this.tray = this.tray === 1 ? 3 : 1
+    const button = (id: string) => document.querySelector<HTMLButtonElement>('#' + id)
+    button('tools')!.onclick = () => this.switchTray(2)
+    button('beacon')!.onclick = () => this.switchTray(4)
+    button('encounter')!.onclick = () => this.switchTray(5)
+    button('gems')!.onclick = () => this.switchTray(0)
+    const relicBtn = button('relics')
+    if (relicBtn) relicBtn.onclick = () => this.switchTray(6)
+    button('back')!.onclick = () => this.switchTray(this.tray)
+    button('form')!.onclick = () => {
+      if (this.tray === 6 || this.tray === 7) this.tray = this.tray === 6 ? 7 : 6
+      else this.tray = this.tray === 1 ? 3 : 1
       this.layout()
     }
     window.addEventListener('keydown', (e) => {
@@ -168,15 +181,23 @@ export class AssetShowcase {
   layout() {
     const prop = this.tray === 2,
       m3 = this.tray === 5,
-      atlas = this.tray === 4
+      atlas = this.tray === 4,
+      relics = this.tray === 6 || this.tray === 7
     document.body.classList.toggle('props', prop || atlas || m3)
     document.querySelector('#encounter')!.classList.toggle('selected', m3)
     document.body.classList.toggle('atlas', atlas)
     document.querySelector('#beacon')!.classList.toggle('selected', atlas)
+    document.querySelector('#relics')?.classList.toggle('selected', relics)
     document.body.classList.toggle('solo', this.solo !== -1)
     document.querySelector('#tools')!.classList.toggle('selected', prop)
-    document.querySelector('#gems')!.classList.toggle('selected', !prop && !atlas && !m3)
-    document.querySelector('#form')!.textContent = this.tray === 1 ? '查看晶簇' : '查看单颗'
+    document.querySelector('#gems')!.classList.toggle('selected', !prop && !atlas && !m3 && !relics)
+    document.querySelector('#form')!.textContent = relics
+      ? this.tray === 6
+        ? '后六件遗物 (7-12)'
+        : '前六件遗物 (1-6)'
+      : this.tray === 1
+        ? '查看晶簇'
+        : '查看单颗'
     this.camera.aspect = innerWidth / innerHeight
     this.camera.position.z = innerHeight / 2 / Math.tan((this.camera.fov * Math.PI) / 360)
     this.camera.near = this.camera.position.z * 0.5
@@ -186,8 +207,6 @@ export class AssetShowcase {
     const cols = atlas || this.solo >= 0 ? 1 : innerWidth / innerHeight < 0.96 ? 2 : 3
     const rows = atlas || this.solo >= 0 ? 1 : 6 / cols
     const w = Math.min((innerWidth * 0.93) / cols, (innerHeight * 0.53 * 2) / rows)
-    // Reserve room for a second navigation row and the footer on narrow
-    // screens. Place each model above its label even in short landscape views.
     const top = Math.max(
       innerHeight * 0.12,
       document.querySelector('#tabs')!.getBoundingClientRect().bottom + 9,
@@ -223,16 +242,19 @@ export class AssetShowcase {
         'px;top:' +
         (innerHeight * 0.5 + y - h * 0.5) +
         'px'
-      const en = m3
-        ? catalogue[i]
-        : atlas
-          ? 'A-06  /  TOPOGRAPHIC BEACON'
-          : prop
-            ? descriptions[i]
-            : GEM_IDS[i]!.replace('_', ' ').toUpperCase()
+      const relicSpec = relics ? RELIC_BY_ID[RELIC_IDS[(this.tray === 6 ? 0 : 6) + i]!] : null
+      const en = relicSpec
+        ? relicSpec.enName
+        : m3
+          ? catalogue[i]
+          : atlas
+            ? 'A-06  /  TOPOGRAPHIC BEACON'
+            : prop
+              ? descriptions[i]
+              : GEM_IDS[i]!.replace('_', ' ').toUpperCase()
       label.innerHTML =
         '<h2>' +
-        (m3 ? encounter[i] : atlas ? '全息地形星阵信标' : prop ? props[i] : names[i]) +
+        (relicSpec ? relicSpec.name : m3 ? encounter[i] : atlas ? '全息地形星阵信标' : prop ? props[i] : names[i]) +
         '</h2><small>' +
         en +
         '<b>△ ' +
