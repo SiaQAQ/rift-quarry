@@ -206,47 +206,51 @@ export class PerfBudgetHUD {
       ride && ride.active
         ? ride
         : game?.guidance(true) ?? {
-            headline: '按住右握键，在身前画一圈',
-            detail: '画圈打开裂隙进入晶窟',
-            control: '右握画圈 · 右扳机轻甩掷锤 · 左扳机吸宝',
+            headline: '○ 画圈开洞',
+            detail: '',
+            control: '',
           }
     const keys = state?.keystonesUnlocked.length ?? 0
     const moon = state?.minecartCompleted ? '★' : '☆'
     const keyTrack = '◆'.repeat(keys) + '◇'.repeat(3 - keys) + ' ' + moon
-    // Header row: Chapter + Phase + Seated pill + compact perf pill
-    const phaseLabel = game?.lightPhase === 'night' ? '🌙关灯' : '☀开灯'
-    const seatedLabel = game?.seatedMode ? '坐姿:开' : '坐姿:关'
+    const phaseIcon = game?.lightPhase === 'night' ? '🌙' : '☀'
+
+    // Minimalist Stage A default VR HUD: compact translucent pill (icon/count + 2–6 char badge, no text walls!)
+    g.clearRect(0, 0, 512, 198)
+    const pillH = ride?.active ? 148 : 118
+    g.fillStyle = 'rgba(20,44,52,.84)'
+    g.strokeStyle = 'rgba(255,218,144,.46)'
+    g.lineWidth = 3
+    g.beginPath()
+    g.roundRect(14, 14, 484, pillH, 22)
+    g.fill()
+    g.stroke()
+
+    // Compact top icon bar: Light Phase + Gem Counter + Keystones + Perf indicator
     g.font = 'bold 20px "Microsoft YaHei UI", sans-serif'
     g.fillStyle = '#ffdf98'
-    g.fillText(
-      ride?.active
-        ? '第四幕 · 晶窟矿车大圣殿'
-        : '第' + '一二三四'[(state?.currentAct ?? 1) - 1] + '幕 · ' + (game?.location ?? '晨曦明窟') + ' ' + phaseLabel,
-      16,
-      30,
-      340,
-    )
-    g.font = '17px sans-serif'
+    g.fillText(phaseIcon + '  💎 ' + String(game?.inventory ?? 0).padStart(2, '0'), 32, 48, 175)
+    g.font = '18px sans-serif'
     g.fillStyle = '#bfeae5'
-    g.fillText('主晶 ' + keyTrack + '  宝石 ' + (game?.inventory ?? 0) + '  ' + seatedLabel, 16, 56, 470)
-    g.font = '15px Consolas, monospace'
+    g.fillText(keyTrack, 212, 48, 150)
+    g.font = '14px Consolas, monospace'
     g.fillStyle = ok ? '#8fe6be' : '#ffb985'
-    g.fillText(this.fps + 'fps · ' + this.calls + 'dc', 388, 30, 112)
-    // Divider
-    g.fillStyle = 'rgba(255,223,152,.22)'
-    g.fillRect(16, 68, 480, 1.5)
-    // Primary action headline
-    g.font = 'bold 23px "Microsoft YaHei UI", sans-serif'
+    g.fillText(this.fps + 'fps · ' + this.calls + 'dc', 382, 46, 102)
+
+    // Subtle divider
+    g.fillStyle = 'rgba(255,223,152,.20)'
+    g.fillRect(30, 62, 452, 1.5)
+
+    // Single concise 2–6 char item/state badge
+    g.font = 'bold 28px "Microsoft YaHei UI", sans-serif'
     g.fillStyle = '#fffaf0'
-    g.fillText(info.headline, 16, 102, 480)
-    // Location effect & next-step roadmap explanation
-    g.font = '17px "Microsoft YaHei UI", sans-serif'
-    g.fillStyle = '#f8d994'
-    g.fillText(info.detail, 16, 136, 480)
-    // Contextual control cue
-    g.font = '16px "Microsoft YaHei UI", sans-serif'
-    g.fillStyle = '#c5e2e0'
-    g.fillText('操作：' + info.control, 16, 174, 480)
+    g.fillText(info.headline, 32, 106, 448)
+
+    if (ride?.active && info.control) {
+      g.font = '16px "Microsoft YaHei UI", sans-serif'
+      g.fillStyle = '#c5e2e0'
+      g.fillText(info.control, 32, 142, 448)
+    }
     this.map.needsUpdate = true
   }
   private display() {
@@ -259,18 +263,18 @@ export class PerfBudgetHUD {
       const hTier = game.workshopHammerTier
       const gTier = game.workshopGrappleTier
       const topTier = Math.max(hTier, gTier)
-      setText(this.chapter, ride?.active ? '第四幕 · 矿车' : '第' + '一二三四'[state.currentAct - 1] + '幕')
-      setText(this.count, '宝石 ' + String(game.inventory).padStart(2, '0'))
-      setText(this.level, '工具 ' + (ROMAN[topTier - 1] ?? 'Ⅰ'))
+      setText(this.chapter, ride?.active ? '矿车' : '第' + '一二三四'[state.currentAct - 1] + '幕')
+      setText(this.count, String(game.inventory).padStart(2, '0'))
+      if (this.level) setText(this.level, '⚒' + (ROMAN[topTier - 1] ?? 'Ⅰ'))
       if (this.keysEl) {
         const k = state.keystonesUnlocked.length
         setText(
           this.keysEl,
-          '主晶 ' + '◆'.repeat(k) + '◇'.repeat(3 - k) + (state.minecartCompleted ? ' ★' : ' ☆'),
+          '◆'.repeat(k) + '◇'.repeat(3 - k) + (state.minecartCompleted ? ' ★' : ' ☆'),
         )
       }
       const tool = document.querySelector('#strikeVerb')
-      if (tool) setText(tool, hTier >= 4 ? '甩锤·三连' : hTier >= 2 ? '甩锤·二连' : '甩锤·蓄力')
+      if (tool) setText(tool, hTier >= 4 ? '三连锤' : hTier >= 2 ? '二连锤' : '甩锤')
       const lightLabel = document.querySelector('#light-label')
       if (lightLabel) setText(lightLabel, game.lightPhase === 'night' ? '🌙关灯' : '☀开灯')
       const seatedBtn = document.querySelector<HTMLButtonElement>('#seated-toggle')
@@ -278,7 +282,7 @@ export class PerfBudgetHUD {
         const on = game.seatedMode
         if (seatedBtn.getAttribute('aria-pressed') !== String(on))
           seatedBtn.setAttribute('aria-pressed', String(on))
-        setText(seatedBtn, on ? '舒适坐姿：开' : '舒适坐姿：关')
+        setText(seatedBtn, on ? '坐姿：开' : '坐姿：关')
       }
       const galleryBtn = document.querySelector<HTMLButtonElement>('#gallery-toggle')
       if (galleryBtn) {
@@ -287,7 +291,7 @@ export class PerfBudgetHUD {
           galleryBtn.setAttribute('aria-pressed', String(isGal))
         setText(galleryBtn, isGal ? '🏛收藏室：开' : '🏛收藏室')
       }
-      setText(this.guide, info.headline + (game.saved ? '' : ' · 仅本局保存'))
+      setText(this.guide, info.headline + (game.saved ? '' : ' · 未存'))
       if (this.detailEl) setText(this.detailEl, info.detail)
       const next = ride?.active ? 'done' : game.nextSpatialTarget()
       const mapView: Record<string, string> = { wall: '1', desk: '2', floor: '3', ceiling: '4' }
@@ -306,12 +310,12 @@ export class PerfBudgetHUD {
       if (gateBtn) {
         const showGate = state.currentAct === 4 && !ride?.active
         gateBtn.hidden = !showGate
-        setText(gateBtn, state.minecartCompleted ? '★ 重温矿车' : '★ 跃入星门')
+        setText(gateBtn, state.minecartCompleted ? '★ 矿车' : '★ 星门')
       }
       const speedBtn = document.querySelector<HTMLButtonElement>('#speed-toggle')
       if (speedBtn) {
         speedBtn.hidden = !ride?.active
-        setText(speedBtn, state.comfortSpeed === 'gentle' ? '速度：轻柔慢速' : '速度：标准观光')
+        setText(speedBtn, state.comfortSpeed === 'gentle' ? '轻柔慢速' : '标准观光')
       }
       const data = this.ui.dataset
       const sum = game.collection.getSummary()
@@ -327,6 +331,13 @@ export class PerfBudgetHUD {
       if (data.seated !== String(game.seatedMode)) data.seated = String(game.seatedMode)
       if (data.dodge !== String(game.motion.hasDodgeCrit)) data.dodge = String(game.motion.hasDodgeCrit)
       if (data.tide !== String(game.tide.isWarning)) data.tide = String(game.tide.isWarning)
+      if (data.sonar !== String(game.mine.sonarActive)) data.sonar = String(game.mine.sonarActive)
+      if (data.tug !== String(game.mine.grapple.tugHooked)) data.tug = String(game.mine.grapple.tugHooked)
+      if (data.unbox !== game.unbox.phase) data.unbox = game.unbox.phase
+      if (data.thief !== game.swarm.thief.state) data.thief = game.swarm.thief.state
+      if (data.companion !== game.companion.state) data.companion = game.companion.state
+      if (data.secret !== (game.mine.secretBroken ? 'broken' : 'intact'))
+        data.secret = game.mine.secretBroken ? 'broken' : 'intact'
     }
     if (!this.fps) return
     const sample: PerfBudgetSnapshot = {
@@ -342,6 +353,6 @@ export class PerfBudgetHUD {
     const data = this.panel.dataset
     if (data.active !== String(sample.activePortals)) data.active = String(sample.activePortals)
     if (data.ok !== String(sample.withinBudget)) data.ok = String(sample.withinBudget)
-    setText(this.result, sample.withinBudget ? '几何预算内' : '超出预算')
+    setText(this.result, sample.withinBudget ? '预算内' : '超预算')
   }
 }

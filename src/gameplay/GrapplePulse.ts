@@ -1,13 +1,16 @@
 import * as T from 'three'
 import { GEM_IDS, type GemId, type ToolTier } from '../types/contracts'
-import { V2_PHASE1_CONFIG, V2_PHASE2_CONFIG, type WorkshopTier } from '../types/contracts-v2'
+import { V2_PHASE1_CONFIG, V2_PHASE2_CONFIG, V3_STAGE_A_CONFIG, type WorkshopTier } from '../types/contracts-v2'
 
 export const AIM_COSINE = Math.cos((24 * Math.PI) / 180)
 export const CRITTER_AIM_COSINE = Math.cos((16 * Math.PI) / 180)
+export const TUG_AIM_COSINE = Math.cos((26 * Math.PI) / 180)
 export const FLOOR_LIMIT = 0.16
 export const LOOT_CAPACITY = 64
 export const MAX_VORTEX_LANES = V2_PHASE1_CONFIG.VORTEX_PULL_LIMIT_T2
 export const MAX_WORKSHOP_VORTEX_LANES = V2_PHASE2_CONFIG.WORKSHOP_GRAPPLE_LIMITS[4]
+
+export type TugTargetKind = 'none' | 'node' | 'secret_alcove' | 'thief'
 
 export class LooseGem {
   active = false
@@ -45,6 +48,19 @@ export class GrapplePulse {
   readonly links: (LooseGem | null)[] = Array.from({ length: MAX_WORKSHOP_VORTEX_LANES }, () => null)
   /** 0 = legacy ToolTier (1->4, 2->8); 1..4 = Phase 2 Workshop (4->6->8->12 gems!) */
   workshopTier: 0 | WorkshopTier = 0
+  // Stage A: Tug-of-War embedded heavy treasure anchor state (Zero-GC)
+  tugHooked = false
+  tugKind: TugTargetKind = 'none'
+  tugIndex = -1
+  tugTension = 0
+  tugPullDistance = 0
+  tugRipped = false
+  readonly tugAnchor = new T.Vector3()
+  private readonly tugHookHand = new T.Vector3()
+  private readonly tugPrevHand = new T.Vector3()
+  private readonly tugPullDir = new T.Vector3()
+  private tugHoldTime = 0
+  private tugTickTimer = 0
   private side = new T.Vector3()
   private up = new T.Vector3()
   private offset = new T.Vector3()
@@ -56,12 +72,111 @@ export class GrapplePulse {
   activeCount = 0
   pulling = 0
   onCollect: CollectionListener | null = null
+  onTugTensionTick: ((tension: number) => void) | null = null
 
   reset() {
     for (let i = 0; i < this.loot.length; i++) this.loot[i]!.active = false
     this.links.fill(null)
     this.target = null
     this.activeCount = this.pulling = this.chain = this.idle = 0
+    this.releaseTug()
+  }
+
+  releaseTug() {
+    this.tugHooked = false
+    this.tugKind = 'none'
+    this.tugIndex = -1
+    this.tugTension = 0
+    this.tugPullDistance = 0
+    this.tugHoldTime = 0
+    this.tugTickTimer = 0
+    this.tugRipped = false
+  }
+
+  /** Begin hooking a loosened Geode, Secret Alcove treasure, or Stunned Thief with the starlight tether. */
+  hookTug(kind: TugTargetKind, index: number, anchorWorld: T.Vector3, handWorld: T.Vector3) {
+    this.tugHooked = true
+    this.tugKind = kind
+    this.tugIndex = index
+    this.tugAnchor.copy(anchorWorld)
+    this.tugHookHand.copy(handWorld)
+    this.tugPrevHand.copy(handWorld)
+    this.tugPullDir.subVectors(handWorld, anchorWorld)
+    if (this.tugPullDir.lengthSq() < 1e-6) this.tugPullDir.set(0, 0, 1)
+    else this.tugPullDir.normalize()
+    this.tugTension = 0.08
+    this.tugPullDistance = 0
+    this.tugHoldTime = 0
+    this.tugTickTimer = 0
+    this.tugRipped = false
+  }
+
+  /**
+   * Update an active Tug-of-War pull:
+   * - VR physical pull: yanking wrist back >= 0.16m (or brisk yank >= 0.85 m/s over >= 0.08m) rips it free!
+   * - Comfort/Seated or Desktop: holding tether 0.85s (or pressing instantBoost) builds tension to 100% and pops it free!
+   */
+  updateTug(
+    dt: number,
+    held: boolean,
+    handWorld: T.Vector3,
+    anchorWorld: T.Vector3,
+    comfortAutoPull: boolean,
+    instantBoost = false,
+  ): boolean {
+    this.tugRipped = false
+    if (!this.tugHooked) return false
+    if (!held) {
+      this.releaseTug()
+      return false
+    }
+    this.tugAnchor.copy(anchorWorld)
+    this.tugHoldTime += dt
+    this.tugTickTimer += dt
+
+    this.offset.subVectors(handWorld, this.tugHookHand)
+    const pullBack = this.offset.dot(this.tugPullDir)
+    this.tugPullDistance = Math.max(0, pullBack)
+
+    this.offset.subVectors(handWorld, this.tugPrevHand)
+    const pullSpeed = dt > 0.001 ? this.offset.dot(this.tugPullDir) / dt : 0
+    this.tugPrevHand.copy(handWorld)
+
+    const physicalRatio = this.tugPullDistance / V3_STAGE_A_CONFIG.TUG_PULL_BACK_METERS
+    const holdRatio = comfortAutoPull
+      ? this.tugHoldTime / V3_STAGE_A_CONFIG.TUG_COMFORT_HOLD_SECONDS
+      : this.tugHoldTime / 1.55
+    const briskYank =
+      pullSpeed >= V3_STAGE_A_CONFIG.TUG_PULL_SPEED_THRESHOLD &&
+      this.tugPullDistance >= V3_STAGE_A_CONFIG.TUG_PULL_BACK_METERS * 0.5
+
+    this.tugTension = T.MathUtils.clamp(Math.max(this.tugTension, physicalRatio, holdRatio), 0.08, 1)
+    if (this.tugTickTimer >= 0.14) {
+      this.tugTickTimer = 0
+      this.onTugTensionTick?.(this.tugTension)
+    }
+
+    if (
+      instantBoost ||
+      this.tugPullDistance >= V3_STAGE_A_CONFIG.TUG_PULL_BACK_METERS ||
+      briskYank ||
+      (comfortAutoPull && this.tugHoldTime >= V3_STAGE_A_CONFIG.TUG_COMFORT_HOLD_SECONDS)
+    ) {
+      this.tugTension = 1
+      this.tugRipped = true
+      return true
+    }
+    return false
+  }
+
+  /** Collect a loose gem directly (used when CompanionGuide fetches a stray gem back to the player's hand). */
+  collectDirect(g: LooseGem) {
+    if (!g.active || g.lane >= 0) return false
+    g.active = false
+    this.activeCount = Math.max(0, this.activeCount - 1)
+    this.idle = 0
+    this.onCollect?.(g.gemId, this.chain++, g.position, g.fromPeek, g.fromTide)
+    return true
   }
 
   release() {
@@ -74,6 +189,7 @@ export class GrapplePulse {
       this.links[i] = null
     }
     this.pulling = 0
+    this.releaseTug()
   }
 
   // If the opening changes, any remaining deep drops finish rising. They
@@ -218,7 +334,7 @@ export class GrapplePulse {
           ? V2_PHASE1_CONFIG.VORTEX_FLIGHT_T2
           : V2_PHASE1_CONFIG.VORTEX_FLIGHT_T1
 
-    if (held && ray) {
+    if (held && ray && !this.tugHooked) {
       let grabbed = 0
       for (let i = 0; i < limit; i++) {
         if (this.links[i]) continue
@@ -281,7 +397,7 @@ export class GrapplePulse {
         }
       } else {
         // Strong vortex funnel suction pulls nearby loose gems rapidly toward the beam axis!
-        if (held && ray) {
+        if (held && ray && !this.tugHooked) {
           this.offset.subVectors(g.home, ray.origin)
           const along = this.offset.dot(ray.direction)
           if (along > 0 && along < 6.4) {

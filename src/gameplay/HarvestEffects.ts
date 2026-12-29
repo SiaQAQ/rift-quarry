@@ -10,6 +10,9 @@ import { pixels } from '../shaders/Atmosphere'
 import { CHIP_COUNT, type ResonanceMining } from './ResonanceMining'
 import { LOOT_CAPACITY, MAX_WORKSHOP_VORTEX_LANES } from './GrapplePulse'
 import { HARMONIC_PILLAR_NODES } from './MissionDirector'
+import type { RoomUnboxBench } from './RoomUnboxBench'
+import type { CompanionGuide } from './CompanionGuide'
+import type { DiegeticLantern } from '../assets/DiegeticLantern'
 
 const CAPACITY = CHIP_COUNT + LOOT_CAPACITY
 const STARS = LOOT_CAPACITY * 3 + 8 * 26 + CHIP_COUNT
@@ -161,7 +164,8 @@ export class HarvestEffects {
   }
 
   /**
-   * 360° 左手掌心赏玩：支持赏玩 6 大主角宝石（含闪光异色光泽）或全部 12 件 3D 古代遗物！
+   * 360° 左手掌心赏玩（或互斥渲染客厅开箱台 RoomUnboxBench 内部宝石 / 尘封古物 uDust）：
+   * 零新增 DrawCall，严格保证同时最多只显示 1 个宝石或遗物网格！
    */
   inspect(
     dt: number,
@@ -171,7 +175,42 @@ export class HarvestEffects {
     drag?: number,
     relicId: RelicId | null = null,
     shinyGem = false,
+    unbox?: RoomUnboxBench,
   ) {
+    // Priority: RoomUnboxBench hovering treasure in the living room (mutually exclusive with palm inspect!)
+    if (unbox && unbox.active) {
+      const wantRelic = unbox.showsInnerRelic && unbox.rewardRelicId ? RELIC_IDS.indexOf(unbox.rewardRelicId) : -1
+      const wantGem = wantRelic < 0 && unbox.showsInnerGem ? unbox.rewardGemIndex : -1
+      if (wantGem !== this.shown) {
+        if (this.shown >= 0) this.inspection[this.shown]!.visible = false
+        this.shown = wantGem
+        if (wantGem >= 0) this.inspection[wantGem]!.visible = true
+      }
+      if (wantRelic !== this.shownRelic) {
+        if (this.shownRelic >= 0) {
+          this.relicInspection[this.shownRelic]!.visible = false
+          this.relicInspection[this.shownRelic]!.material.uniforms.uDust!.value = 0
+        }
+        this.shownRelic = wantRelic
+        if (wantRelic >= 0) this.relicInspection[wantRelic]!.visible = true
+      }
+      if (wantRelic >= 0) {
+        const relic = this.relicInspection[wantRelic]!
+        relic.position.copy(unbox.position)
+        relic.rotation.set(0.18 * Math.sin(unbox.spinAngle * 0.7), unbox.spinAngle, 0.08 * Math.cos(unbox.spinAngle * 0.5))
+        relic.scale.setScalar(unbox.phase === 'revealed' ? 0.28 : 0.24)
+        relic.material.uniforms.uDust!.value = unbox.kind === 'dusty_relic' ? unbox.dustLevel : 0
+      } else if (wantGem >= 0) {
+        const gem = this.inspection[wantGem]!
+        gem.position.copy(unbox.position)
+        gem.rotation.set(0.18 * Math.sin(unbox.spinAngle * 0.8), unbox.spinAngle, 0.1 * Math.cos(unbox.spinAngle * 0.6))
+        const crownBoost = unbox.rewardCrown ? 1.24 : 1.0
+        gem.scale.setScalar((unbox.phase === 'revealed' ? 0.21 : 0.155) * crownBoost)
+        if (gem.material.uniforms.uShiny) gem.material.uniforms.uShiny.value = unbox.rewardShiny ? 1 : 0
+      }
+      return
+    }
+
     const hasItem = !!(relicId || id)
     const target = hasItem && held ? 1 : 0
     this.viewSize = T.MathUtils.damp(this.viewSize, target, 16, dt)
@@ -185,13 +224,17 @@ export class HarvestEffects {
       if (wantGem >= 0) this.inspection[wantGem]!.visible = true
     }
     if (wantRelic !== this.shownRelic) {
-      if (this.shownRelic >= 0) this.relicInspection[this.shownRelic]!.visible = false
+      if (this.shownRelic >= 0) {
+        this.relicInspection[this.shownRelic]!.visible = false
+        this.relicInspection[this.shownRelic]!.material.uniforms.uDust!.value = 0
+      }
       this.shownRelic = wantRelic
       if (wantRelic >= 0) this.relicInspection[wantRelic]!.visible = true
     }
 
     if (wantRelic >= 0) {
       const relic = this.relicInspection[wantRelic]!
+      relic.material.uniforms.uDust!.value = 0
       cradle(relic, palm, this.angle, this.viewSize * 1.15)
       return
     }
@@ -205,7 +248,10 @@ export class HarvestEffects {
   clear() {
     for (let i = 0; i < this.burst.length; i++) this.burst[i]!.age = 1
     for (let i = 0; i < this.inspection.length; i++) this.inspection[i]!.visible = false
-    for (let i = 0; i < this.relicInspection.length; i++) this.relicInspection[i]!.visible = false
+    for (let i = 0; i < this.relicInspection.length; i++) {
+      this.relicInspection[i]!.visible = false
+      this.relicInspection[i]!.material.uniforms.uDust!.value = 0
+    }
     this.shown = -1
     this.shownRelic = -1
     this.viewSize =
@@ -221,7 +267,15 @@ export class HarvestEffects {
     this.pool.visible = this.wave.visible = this.sparkle.visible = false
   }
 
-  update(dt: number, time: number, mine: ResonanceMining, swarm?: CritterSwarm) {
+  update(
+    dt: number,
+    time: number,
+    mine: ResonanceMining,
+    swarm?: CritterSwarm,
+    unbox?: RoomUnboxBench,
+    companion?: CompanionGuide,
+    lantern?: DiegeticLantern,
+  ) {
     this.count = this.pointCount = 0
     const loot = mine.grapple.loot
     for (let i = 0; i < loot.length; i++) {
@@ -246,8 +300,8 @@ export class HarvestEffects {
     for (let i = 0; i < mine.chips.length; i++) {
       const c = mine.chips[i]!
       if (c.life > 0) {
-        const h = (0.083 + 0.021 * (i % 3)) * Math.min(1, c.life * 3)
-        this.instance(c.position, i + time * 8, h, c.id, 0.49, Math.min(1, c.life * 2), true)
+        const h = (0.083 + 0.021 * (i % 3)) * Math.min(1, c.life * 3) * (c.isRockShell ? 1.18 : 1)
+        this.instance(c.position, i + time * 8, h, c.id, c.isRockShell ? 0.12 : 0.49, Math.min(1, c.life * 2), true)
         this.star(c.position.x + 0.19 * h, c.position.y + 0.31 * h, c.position.z + 0.18 * h, 0.87 * c.life)
       }
     }
@@ -266,6 +320,18 @@ export class HarvestEffects {
         )
       }
     }
+    // Companion Star-Sprite gentle golden tail sparkles (using existing sparkle batch capacity!)
+    if (companion && this.pointCount + 4 <= STARS) {
+      for (let k = 0; k < 3; k++) {
+        const a = time * 4.5 + k * 2.09
+        this.star(
+          companion.position.x + Math.cos(a) * 0.055,
+          companion.position.y + Math.sin(a) * 0.045 - 0.02,
+          companion.position.z + Math.sin(a * 0.7) * 0.04,
+          0.55 + 0.4 * Math.sin(time * 7 + k * 2),
+        )
+      }
+    }
     this.pool.count = this.count
     this.pool.visible = !!this.count
     if (this.count) {
@@ -278,10 +344,18 @@ export class HarvestEffects {
       this.sparkle.geometry.attributes.position!.needsUpdate = true
       this.sparkle.geometry.attributes.shine!.needsUpdate = true
     }
-    this.drawInk(dt, time, mine, swarm)
+    this.drawInk(dt, time, mine, swarm, unbox, companion, lantern)
   }
 
-  private drawInk(dt: number, time: number, mine: ResonanceMining, swarm?: CritterSwarm) {
+  private drawInk(
+    dt: number,
+    time: number,
+    mine: ResonanceMining,
+    swarm?: CritterSwarm,
+    unbox?: RoomUnboxBench,
+    companion?: CompanionGuide,
+    lantern?: DiegeticLantern,
+  ) {
     const fx = this.ink
     fx.begin()
     const n = mine.nodes[mine.right]
@@ -303,8 +377,45 @@ export class HarvestEffects {
         const needNight = n.phaseTrait === 'night_only' || (n.phaseTrait === 'dual_shell' && !n.shellIntact)
         fx.add(Ink.shield, n.world, 0.82 * n.height * mine.scale, 0.85, needNight ? -1 : 1, 0.018)
       }
+    } else if (this.aimEnabled && mine.secretAimed && mine.secretActive && !mine.secretBroken) {
+      // Aiming directly at the Breakable Cracked Secret Wall!
+      fx.add(Ink.guide, this.tip, 0.004, 0.82, 0, 0.003, 1, mine.secretWorld)
+      fx.add(Ink.aim, mine.secretWorld, 0.28, 0.94, time * 1.8, 0.018)
     } else if (this.showPointer) {
       fx.add(Ink.aim, this.pointer, 0.044, 0.74, time, 0.004)
+    }
+
+    // Stage A: Sonar revealed silhouettes & loosened Tug-of-War deposit beacons!
+    for (let i = 0; i < mine.count; i++) {
+      const node = mine.nodes[i]!
+      if (node.fractured) continue
+      if (node.tugState === 'loosened') {
+        fx.add(Ink.loot, node.world, 0.14 + 0.04 * Math.sin(time * 6 + i), 0.96, time * 2.5, 0.018)
+      } else if (node.sonarTimer > 0.05 && node.buriedCrust > 0.4) {
+        const fade = Math.min(1, node.sonarTimer / 0.8)
+        fx.add(Ink.absorb, node.world, 0.16 + 0.03 * Math.sin(time * 5 + i), 0.82 * fade, time * 2, 0.016)
+      }
+    }
+    if (mine.secretActive) {
+      if (!mine.secretBroken && mine.secretSonarTimer > 0.05) {
+        const fade = Math.min(1, mine.secretSonarTimer / 0.8)
+        fx.add(Ink.shield, mine.secretWorld, 0.34, 0.9 * fade, 1, 0.02)
+      } else if (mine.secretBroken && mine.secretTugState === 'loosened') {
+        fx.add(Ink.loot, mine.secretAlcoveWorld, 0.19 + 0.04 * Math.sin(time * 6), 0.98, time * 3, 0.02)
+        fx.add(Ink.shield, mine.secretAlcoveWorld, 0.25, 0.85, 1, 0.018)
+      }
+    }
+
+    // Stage A: Active Tug-of-War straining tether highlight ring!
+    if (mine.grapple.tugHooked) {
+      const ten = mine.grapple.tugTension
+      fx.add(Ink.shield, mine.grapple.tugAnchor, 0.18 + 0.1 * ten, 0.95, 1, 0.018)
+      fx.add(Ink.comet, this.muzzle, 0.018 + 0.014 * ten, 0.96, time * 4, 0.004, 1, mine.grapple.tugAnchor)
+    }
+
+    // Stage A: Physical 3D Lantern hover / click highlight ring
+    if (lantern && lantern.mesh.visible && lantern.hovered) {
+      fx.add(Ink.aim, lantern.bulbWorld, 0.14, 0.9, time * 2.5, 0.01)
     }
 
     // 1-4 Harmonic Crystal Pillar Puzzle: invisible starlight sequence 1 -> 2 -> 3 revealed in Night phase!
@@ -430,6 +541,8 @@ export class HarvestEffects {
         recent = old
       }
     }
+    unbox?.drawInk(fx, time)
+    companion?.drawInk(fx, time)
     swarm?.draw(fx, time)
     fx.flush()
   }

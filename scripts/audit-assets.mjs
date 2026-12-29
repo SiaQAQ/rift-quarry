@@ -320,6 +320,78 @@ try {
   check('twilight_mine + PrivateGallery stereo upper bound', galleryMaxCalls, budget.MR_MAX_DRAW_CALLS, 'draw calls')
   check('twilight_mine + PrivateGallery stereo upper bound', galleryMaxTris, budget.MR_MAX_TRIANGLES)
   console.log('PASS  V2 Phase 2 invariants (30 minerals, 12 3D relics, 8 critters, 4 skins, 12 missions, 3D PrivateGallery)')
+
+  // V3 Stage A invariants & MR stereo worst-case budget audit:
+  // DiegeticLantern, GeodeStoneShell, CompanionGuide + ThiefCritter (0 extra DCs), Sonar/Dust/SecretWall uniforms.
+  const { V3_STAGE_A_CONFIG } = await load('types/contracts-v2')
+  const { DiegeticLantern } = await load('assets/DiegeticLantern')
+  const { RoomUnboxBench } = await load('gameplay/RoomUnboxBench')
+  const lantern = new DiegeticLantern()
+  const unbox = new RoomUnboxBench()
+  assert.equal(lantern.mesh.children.length, 0, 'DiegeticLantern must be a single draw call')
+  assert.equal(lantern.mesh.castShadow, false, 'DiegeticLantern must not cast shadows')
+  assert.notEqual(lantern.mesh.material.side, 1, 'DiegeticLantern must not use BackSide')
+  check('V3-A DiegeticLantern', triangles(lantern.mesh), V3_STAGE_A_CONFIG.MAX_LANTERN_TRIANGLES)
+
+  assert.equal(unbox.shellMesh.children.length, 0, 'GeodeStoneShell must be a single draw call')
+  assert.equal(unbox.shellMesh.castShadow, false, 'GeodeStoneShell must not cast shadows')
+  assert.notEqual(unbox.shellMesh.material.side, 1, 'GeodeStoneShell must not use BackSide')
+  check('V3-A GeodeStoneShell (2 hemispheres)', triangles(unbox.shellMesh), V3_STAGE_A_CONFIG.MAX_GEODE_SHELL_TRIANGLES)
+
+  // Verify pure-shader Stage A uniforms (0 extra DrawCalls for Sonar, Secret Wall, Buried crust & Dusty Relic!)
+  let hasSonarUniform = false,
+    hasSecretUniform = false,
+    hasBuriedUniform = false
+  portals.gallery.traverse((o) => {
+    if (o.material?.uniforms?.uSonarOrigin && o.material?.uniforms?.uSonarRadius && o.material?.uniforms?.uSonarAlpha) {
+      hasSonarUniform = true
+    }
+    if (o.material?.uniforms?.uSecretWall && o.material?.uniforms?.uSecretCenter) {
+      hasSecretUniform = true
+    }
+    if (o.material?.uniforms?.uNodeBuried) {
+      hasBuriedUniform = true
+    }
+  })
+  assert.ok(hasSonarUniform, 'Cave shaders must expose uSonarOrigin/uSonarRadius/uSonarAlpha uniforms')
+  assert.ok(hasSecretUniform, 'Cave rock shader must expose uSecretWall/uSecretCenter uniforms')
+  assert.ok(hasBuriedUniform, 'Ore shader must expose uNodeBuried uniform')
+  assert.ok(fx.relicInspection[0].material.uniforms.uDust, 'Ancient relic shader must expose uDust uniform')
+  assert.ok(lantern.mesh.material.uniforms.uLanternLit, 'DiegeticLantern must expose uLanternLit uniform')
+
+  // Worst-case Stage A MR stereo check with twilight_mine + PrivateGallery + DiegeticLantern + Companion + Thief + GeodeBat!
+  lantern.mesh.visible = true
+  scene.add(lantern.mesh, unbox.shellMesh)
+  swarm.bats.count = BAT_COUNT + 2 // 2 bats + Companion + GeodeGoldenBat in 1 InstancedMesh!
+  swarm.spiders.count = SPIDER_COUNT + 1 // 2 spiders + ThiefCritter in 1 InstancedMesh!
+  let stageAMaxCalls = 0,
+    stageAMaxTris = 0
+  for (const mode of ['harvesting_plus_lantern', 'geode_unbox_mid_crack', 'dusty_relic_brushing']) {
+    left.tool.visible = mode === 'harvesting_plus_lantern'
+    unbox.shellMesh.visible = mode === 'geode_unbox_mid_crack'
+    fx.inspection[GEM_IDS.indexOf('star_sapphire')].visible = mode === 'geode_unbox_mid_crack'
+    for (let i = 0; i < fx.relicInspection.length; i++) {
+      fx.relicInspection[i].visible = mode === 'dusty_relic_brushing' && i === heaviestRelicIdx
+    }
+    let calls = 0,
+      tris = 0
+    scene.traverseVisible((o) => {
+      if (!o.isMesh && !o.isPoints) return
+      const m = o.material
+      assert.ok(!Array.isArray(m), 'Unexpected multi-material object in Stage A MR')
+      assert.equal(o.castShadow, false, 'Realtime shadow caster in Stage A MR: ' + o.name)
+      assert.notEqual(m.side, 1, 'Inverted hull in Stage A MR: ' + m.name)
+      const passes = m.transparent && m.side === 2 && !m.forceSinglePass ? 2 : 1
+      calls += passes
+      if (o.isMesh) tris += passes * trianglesOfMesh(o)
+    })
+    console.log('INFO  V3-A twilight_mine + Gallery + Lantern', mode, calls * 2, 'draws,', tris * 2, 'triangles')
+    stageAMaxCalls = Math.max(stageAMaxCalls, calls * 2)
+    stageAMaxTris = Math.max(stageAMaxTris, tris * 2)
+  }
+  check('V3-A stereo MR upper bound (with Lantern + Companion + Thief + Unbox)', stageAMaxCalls, budget.MR_MAX_DRAW_CALLS, 'draw calls')
+  check('V3-A stereo MR upper bound (with Lantern + Companion + Thief + Unbox)', stageAMaxTris, budget.MR_MAX_TRIANGLES)
+  console.log('PASS  V3 Stage A invariants (Sonar/Dust/SecretWall/Buried shaders, Lantern, GeodeShell, Companion/Thief 0-DC reuse)')
 } finally {
   await server.close()
 }

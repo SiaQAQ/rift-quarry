@@ -248,4 +248,119 @@ export class PentatonicCrystalSynth implements IAudioHapticsFeedback {
   pulseDrawStroke(hand: HandSide) {
     buzz(this.controllers[hand], 0.18, 28)
   }
+
+  // ---- V3 Stage A tactile audio & haptics (all Zero-GC) ----
+
+  playSonarPulse() {
+    this.tone(293.66, 0.11, 0.36, 0, 0.008, 1.45)
+    this.tone(587.33, 0.075, 0.42, 0.015, 0.008, 1.18)
+    buzz(this.controllers.left, 0.24, 24)
+  }
+
+  playSonarEcho(rarityTier: number) {
+    // 0=empty rock thud, 1=common/rare hollow chime, 2=exotic/geode bright echo, 3=secret wall/legendary bell
+    if (rarityTier <= 0) {
+      this.tone(138.59, 0.09, 0.24, 0, 0.005, 0.78)
+      buzz(this.controllers.left, 0.18, 28)
+      return
+    }
+    const base = rarityTier >= 3 ? 880 : rarityTier === 2 ? 783.99 : 659.25
+    this.tone(base, 0.13, 0.56, 0, 0.005, 1.03)
+    this.tone(base * 1.5, 0.08, 0.68, 0.035, 0.006, 1)
+    if (rarityTier >= 3) {
+      this.tone(base * 2, 0.06, 0.85, 0.07, 0.008, 1)
+      buzz(this.controllers.left, 0.68, 48)
+    } else if (rarityTier === 2) {
+      buzz(this.controllers.left, 0.48, 45)
+    } else {
+      buzz(this.controllers.left, 0.28, 26)
+    }
+  }
+
+  playRockShellCrack(brokenWall = false) {
+    this.tone(128, 0.24, 0.14, 0, 0.001, 0.42)
+    this.tone(264, 0.16, 0.11, 0.008, 0.001, 0.55)
+    this.tone(brokenWall ? 523.25 : 440, 0.12, 0.48, 0.02, 0.004, 1.06)
+    if (brokenWall) {
+      this.tone(659.25, 0.11, 0.72, 0.055, 0.006, 1)
+      this.tone(783.99, 0.1, 0.92, 0.1, 0.008, 1)
+      buzz(this.controllers.right, 1, 120)
+    } else {
+      buzz(this.controllers.right, 0.78, 75)
+    }
+  }
+
+  playTugTension(tension: number) {
+    const f = 196 + tension * 220
+    this.tone(f, 0.055 + 0.04 * tension, 0.11, 0, 0.004, 1.09)
+    buzz(this.controllers.left, tension > 0.65 ? 0.58 : 0.28, tension > 0.65 ? 46 : 26)
+  }
+
+  playTugRip() {
+    this.tone(164.81, 0.2, 0.18, 0, 0.002, 1.95)
+    this.tone(523.25, 0.15, 0.58, 0.03, 0.004, 1.15)
+    this.tone(783.99, 0.12, 0.76, 0.07, 0.005, 1)
+    buzz(this.controllers.left, 0.88, 92)
+  }
+
+  playGeodeCrack(stage: 1 | 2) {
+    if (stage === 1) {
+      this.tone(146.83, 0.24, 0.13, 0, 0.001, 0.45)
+      this.tone(587.33, 0.16, 0.68, 0.015, 0.003, 1.12)
+      this.tone(880, 0.11, 0.82, 0.045, 0.005, 1)
+      buzz(this.controllers.right, 0.78, 75)
+    } else {
+      this.tone(130.81, 0.22, 0.16, 0, 0.001, 0.5)
+      this.tone(523.25, 0.18, 1.4, 0.015, 0.004, 1)
+      this.tone(659.25, 0.15, 1.5, 0.055, 0.004, 1)
+      this.tone(783.99, 0.14, 1.6, 0.095, 0.005, 1)
+      this.tone(1046.5, 0.13, 1.8, 0.14, 0.006, 1)
+      buzz(this.controllers.right, 1, 120)
+    }
+  }
+
+  playDustBrush(progress: number) {
+    const idx = Math.min(4, Math.floor(progress * 5))
+    const f = NOTES[idx]! * 1.5
+    this.tone(1480 + progress * 420, 0.042, 0.085, 0, 0.006, 0.72)
+    this.tone(f, 0.095, 0.36, 0.01, 0.006, 1.04)
+    buzz(this.controllers.right, 0.18, 28)
+  }
+
+  playLanternClick(phase: LightPhase) {
+    // Crisp mechanical brass latch click + warm/cool resonant chime!
+    this.tone(1120, 0.12, 0.035, 0, 0.001, 0.48)
+    this.tone(420, 0.11, 0.048, 0.012, 0.001, 0.65)
+    this.playPhaseSwitch(phase)
+    buzz(this.controllers.right, 0.35, 30)
+  }
+
+  playThiefEvent(kind: 'steal' | 'stun' | 'caught') {
+    if (kind === 'steal') {
+      this.tone(698.46, 0.09, 0.14, 0, 0.004, 1.25)
+      this.tone(830.61, 0.08, 0.16, 0.07, 0.004, 0.88)
+    } else if (kind === 'stun') {
+      this.tone(880, 0.18, 0.45, 0, 0.002, 0.64)
+      this.tone(1174.66, 0.14, 0.56, 0.03, 0.003, 1.15)
+      this.tone(1318.51, 0.1, 0.68, 0.07, 0.004, 1)
+      buzz(this.controllers.left, 0.48, 45)
+      buzz(this.controllers.right, 0.48, 45)
+    } else {
+      this.playFinaleChord()
+    }
+  }
+
+  playCompanionChirp(mood: 'hint' | 'happy' | 'fetch') {
+    if (mood === 'happy') {
+      this.tone(783.99, 0.11, 0.24, 0, 0.004, 1.18)
+      this.tone(1046.5, 0.11, 0.32, 0.06, 0.004, 1.15)
+      this.tone(1318.51, 0.09, 0.44, 0.12, 0.005, 1)
+      buzz(this.controllers.right, 0.24, 24)
+    } else if (mood === 'fetch') {
+      this.tone(659.25, 0.09, 0.24, 0, 0.005, 1.12)
+      this.tone(880, 0.09, 0.32, 0.055, 0.005, 1)
+    } else {
+      this.tone(987.77, 0.06, 0.22, 0, 0.006, 1.08)
+    }
+  }
 }

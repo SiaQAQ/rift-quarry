@@ -48,56 +48,46 @@ function refresh() {
   document.body.classList.toggle('opened', inCathedral || inView || (!floor && !sky && !!portals?.getDeskBeacon()))
   document.body.classList.toggle('night', !day)
   document.querySelector('#intro h2')!.textContent = floor
-    ? '在脚下画一个圈 · 开启雾霭深井'
+    ? '深井画圈'
     : sky
-      ? '向星空画一个圈 · 开启午夜星穹'
+      ? '星穹画圈'
       : desk
         ? isGallery
-          ? '在桌上画个圈 · 展开 3D 私人收藏室'
-          : '在桌上画个圈 · 召唤星阵罗盘'
-        : '随手画一个圈 · 开启晨曦矿洞'
-  document.querySelector('#intro p')!.textContent = desk
-    ? '按住鼠标左键拖圈（或按 G 切换 3D 私人收藏室），陈列金冠异色矿与古代遗物'
-    : floor
-      ? '按住鼠标左键拖圈，在定时明暗潮汐中采【极光海绿晶】与挑战第二章任务'
-      : sky
-        ? '按住鼠标左键拖圈，切相破盾并甩锤弹反晶球获取【午夜星蓝宝】'
-        : '按住鼠标左键拖出一个大致的圈即可破壁开洞，轻甩飞锤开采【星云紫晶】'
+          ? '收藏室画圈'
+          : '桌面画圈'
+        : '画圈开洞'
+  document.querySelector('#intro p')!.textContent = ''
   document.body.dataset.view = vision
   document.querySelector('#chinese')!.textContent = inCathedral
-    ? '晶窟大圣殿'
+    ? '大圣殿'
     : grand
       ? '终极星门'
       : showFloor
-        ? day
-          ? '雾霭深井 · 开灯'
-          : '雾霭深井 · 关灯'
+        ? '雾霭深井'
         : showSky
-          ? day
-            ? '午夜星穹 · 开灯'
-            : '午夜星穹 · 关灯'
+          ? '午夜星穹'
           : showTable
             ? isGallery
-              ? '3D 私人收藏室'
+              ? '私人收藏室'
               : '星阵展台'
             : day
-              ? '晨曦明窟 · 开灯'
-              : '幽蓝矿道 · 关灯'
+              ? '晨曦明窟'
+              : '幽蓝矿道'
   document.querySelector('#english')!.textContent = inCathedral
-    ? '矿车过山车  /  CATHEDRAL'
+    ? 'CATHEDRAL'
     : grand
-      ? '星门就绪  /  STAR GATE'
+      ? 'STAR GATE'
       : showFloor
-        ? '地面  /  MISTY SHAFT'
+        ? 'MISTY SHAFT'
         : showSky
-          ? '天穹  /  STARLIGHT'
+          ? 'STARLIGHT'
           : showTable
             ? isGallery
-              ? '桌面  /  PRIVATE GALLERY'
-              : '桌面  /  EXHIBITION'
+              ? 'GALLERY'
+              : 'BEACON'
             : day
-              ? '日光相  /  SUNLIT'
-              : '荧光夜相  /  TWILIGHT'
+              ? 'SUNLIT'
+              : 'TWILIGHT'
 }
 
 if (new URLSearchParams(location.search).get('showcase') === '1') {
@@ -109,6 +99,7 @@ if (new URLSearchParams(location.search).get('showcase') === '1') {
   minecart = new MinecartAdventure(scene, game)
   minecart.onSwapScene = (inCathedral) => {
     if (inCathedral) codexUI?.close()
+    game.setCathedralActive(inCathedral)
     sim?.setCathedralMode(inCathedral)
     xr?.setCathedralMode(inCathedral)
     portals!.root.visible = !inCathedral && !!portals!.getActiveCavePortal()
@@ -122,12 +113,23 @@ if (new URLSearchParams(location.search).get('showcase') === '1') {
   hud.attach(game, () => (minecart ? minecart.guideInfo() : null))
   game.onWorld = refresh
   stroke = new Stroke(scene, portals, refresh, game)
+  game.onLanternToggle = () => stroke?.toggle()
   sim = new DesktopSimulator(scene, desktopCamera, stroke, canvas, game, refresh, minecart)
   codexUI = new CodexWorkshopUI(game, sim, refresh)
   xr = new WebXRSessionManager(renderer, scene, sim, stroke, portals, hud, game, minecart)
   const unlock = () => void game.feedback.unlockFromGesture()
   window.addEventListener('pointerdown', unlock, { once: true, capture: true })
   window.addEventListener('keydown', unlock, { once: true })
+  const menuToggle = document.querySelector<HTMLButtonElement>('#menu-toggle')
+  const drawer = document.querySelector<HTMLElement>('#journey-drawer')
+  if (menuToggle && drawer) {
+    menuToggle.onclick = () => {
+      menuToggle.blur()
+      const open = drawer.hidden
+      drawer.hidden = !open
+      menuToggle.setAttribute('aria-expanded', String(open))
+    }
+  }
   const resetBtn = document.querySelector<HTMLButtonElement>('#reset')!
   resetBtn.onclick = () => {
     resetBtn.blur()
@@ -168,6 +170,38 @@ if (new URLSearchParams(location.search).get('showcase') === '1') {
     speedBtn.blur()
     unlock()
     minecart?.toggleSpeed()
+  }
+  if (new URLSearchParams(location.search).get('e2e') === '1') {
+    const projectPoint = (p: T.Vector3) => {
+      const v = p.clone().project(desktopCamera)
+      return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (0.5 - v.y * 0.5) * innerHeight }
+    }
+    ;(window as unknown as Record<string, unknown>).__riftProbe = {
+      projectSecretWall: () => projectPoint(game.mine.secretWorld),
+      projectSecretAlcove: () => projectPoint(game.mine.secretAlcoveWorld),
+      projectLantern: () => projectPoint(game.lantern.bulbWorld),
+      projectUnbox: () => projectPoint(game.unbox.position),
+      projectThief: () => projectPoint(game.swarm.thief.position),
+      projectCompanion: () => projectPoint(game.companion.position),
+      projectNode: (idx: number) => projectPoint(game.mine.nodes[idx]!.world),
+      spawnThiefNow: () => game.spawnThiefNow(),
+      launchDustyRelic: () => game.launchUnboxFromTug('dusty_relic', game.mine.secretAlcoveWorld),
+      state: () => ({
+        companion: game.companion.state,
+        sonar: game.mine.sonarActive,
+        secretBroken: game.mine.secretBroken,
+        secretTug: game.mine.secretTugState,
+        tugHooked: game.mine.grapple.tugHooked,
+        tugTension: game.mine.grapple.tugTension,
+        unboxPhase: game.unbox.phase,
+        unboxKind: game.unbox.kind,
+        dustLevel: game.unbox.dustLevel,
+        lanternPhase: game.lantern.phase,
+        thiefState: game.swarm.thief.state,
+        inventory: game.inventory,
+        relics: game.collection.getSummary().relicsDiscovered,
+      }),
+    }
   }
   refresh()
 }

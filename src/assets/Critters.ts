@@ -219,7 +219,7 @@ function creature(kind: Species) {
   geo.setAttribute('aPart', new T.Float32BufferAttribute(parts, 1))
   return geo
 }
-export function critters(kind: Species, count = 1) {
+export function critters(kind: Species, count = 1, initialCount = count) {
   const geo = creature(kind)
   geo.setAttribute(
     'aMood',
@@ -267,17 +267,26 @@ export function critters(kind: Species, count = 1) {
         if(aPart>.5 && aPart<2.5 && n.z<0.)n=-n;
         float lit=dot(n,normalize(vec3(-.44,.81,.53)));
         vec3 color=mix(shade,pigment,.25+.41*smoothstep(-.25,.04,lit)+.34*smoothstep(.35,.52,lit));
-        // V2 8-species matte hand-painted palettes (species 0 preserves base Crystal Bat / Star Spider 100%).
+        // V2 8-species + V3 Stage A Companion Star-Sprite (4) & Light-Shy Thief Critter (5) palettes.
         if(aSpecies>.5 && aSpecies<1.5){
           // Variant 1: Shadow Bat (velvet indigo) / Flare Spider (warm amber-coral)
           color=mix(color,aPart>2.5||aPart<.5?vec3(.42,.38,.76):vec3(.56,.44,.88),.32);
         }else if(aSpecies>=1.5 && aSpecies<2.5){
           // Variant 2: Echo Moth (moon-mint bioluminescence) / Prism Beetle (opalescent sky-violet)
           color=mix(color,vec3(.52,.91,.86),.42);
-        }else if(aSpecies>=2.5){
+        }else if(aSpecies>=2.5 && aSpecies<3.5){
           // Variant 3: Rare Encounter! Golden Treasure Bat / Ore Carrier Spider (warm champagne gold & emerald)
           float glintWave=.5+.5*sin(uTime*6.4+position.y*8.+position.x*6.);
           color=mix(color,mix(vec3(.96,.79,.35),vec3(1.,.94,.66),glintWave),.68);
+        }else if(aSpecies>=3.5 && aSpecies<4.5){
+          // Variant 4: Companion Star-Sprite (warm honey-gold body + lantern-cream crown + soft aqua wings)
+          float glow=.5+.5*sin(uTime*4.2+position.y*6.);
+          vec3 bodyGold=mix(vec3(.98,.84,.48),vec3(1.,.96,.76),glow);
+          vec3 wingMint=vec3(.78,.96,.95);
+          color=mix(color,aPart>.5?wingMint:bodyGold,.74);
+        }else if(aSpecies>=4.5){
+          // Variant 5: Light-Shy Thief Critter (mischievous twilight plum-indigo with soft lavender rim)
+          color=mix(color,vec3(.38,.28,.62),.58);
         }
         vAlpha=aPart==1.?.68:1.;
         float stripe=sin(phase*.33+abs(position.x)*7.+position.y*4.);
@@ -306,6 +315,7 @@ export function critters(kind: Species, count = 1) {
       }`,
   })
   const mesh = new T.InstancedMesh(geo, material, count)
+  mesh.count = initialCount
   mesh.name = kind
   mesh.renderOrder = 3
   mesh.frustumCulled = false

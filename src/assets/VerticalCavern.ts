@@ -1,7 +1,7 @@
 import * as T from 'three'
 import { Carving, tint, type Paint } from './Carving'
 import { Gems } from './Gems'
-import type { OreSite } from './Cavern'
+import type { OreSite, SecretWallSpec } from './Cavern'
 import {
   HandcraftedCelRockShader,
   brushNoise,
@@ -12,7 +12,7 @@ import {
 } from '../shaders/HandcraftedCelRockShader'
 import { SparkleMoteField } from '../shaders/Atmosphere'
 import type { BiomeId, GemId, Vec3Tuple } from '../types/contracts'
-import type { LightPhase, OrePhaseTrait } from '../types/contracts-v2'
+import type { BuriedDepositKind, LightPhase, OrePhaseTrait } from '../types/contracts-v2'
 
 type VerticalTheme = Extract<BiomeId, 'misty_shaft' | 'starlight_dome'>
 // A distant painted plane, viewed through real concentric tiers. The spiral
@@ -194,12 +194,14 @@ export function verticalCavern(theme: VerticalTheme) {
     h: number,
     phaseTrait: OrePhaseTrait = 'neutral',
     isPeekSecret = false,
+    buriedDeposit: BuriedDepositKind = 'none',
+    rarityTier: 0 | 1 | 2 | 3 = 0,
   ) => {
     const lean = a + Math.PI * 0.5
     const base = polar(a, r, d)
     const center = polar(a, r - 0.395 * h, d - 0.038 * h)
     gems.node(sites.length, center).cluster(id, ...base, h, lean)
-    sites.push({ gemId: id, center, height: h, phaseTrait, isPeekSecret })
+    sites.push({ gemId: id, center, height: h, phaseTrait, isPeekSecret, buriedDeposit, rarityTier })
     c.paint(sky ? [0x6577a0, 0x394765] : [0x83998c, 0x495e59])
       .pose(...polar(a, r + 0.071, d + 0.06), -0.075, 0.12, lean)
       .stone(h * 1.24, h * 0.56, h * 0.94, 6)
@@ -223,18 +225,33 @@ export function verticalCavern(theme: VerticalTheme) {
         0.36 + 0.14 * (i % 2),
         skyTraits[i]!,
         i === 0,
+        i === 2 ? 'geode' : i === 5 ? 'dusty_relic' : 'none',
+        i === 5 ? 3 : i === 2 || i === 4 ? 2 : 1,
       )
   } else {
-    ore('aurora_emerald', 2.92, 0.94, 0.88, 0.59, 'neutral', false)
-    ore('honey_citrine', -0.39, 0.92, 0.72, 0.47, 'day_only', true)
-    ore('prism_quartz', -1.91, 1.06, 1.04, 0.43, 'night_only', false)
-    ore('honey_citrine', 1.31, 1.09, 1.87, 0.55, 'dual_shell', false)
-    ore('aurora_emerald', 0.38, 1.14, 2.93, 0.53, 'tide_flash', false)
-    ore('honey_citrine', -2.51, 1.07, 3.61, 0.39, 'night_only', false)
-    ore('prism_quartz', 2.41, 1.29, 4.58, 0.41, 'day_only', false)
-    ore('aurora_emerald', -1.32, 1.24, 5.23, 0.54, 'tide_flash', false)
+    ore('aurora_emerald', 2.92, 0.94, 0.88, 0.59, 'neutral', false, 'none', 2)
+    ore('honey_citrine', -0.39, 0.92, 0.72, 0.47, 'day_only', true, 'dusty_relic', 3)
+    ore('prism_quartz', -1.91, 1.06, 1.04, 0.43, 'night_only', false, 'geode', 2)
+    ore('honey_citrine', 1.31, 1.09, 1.87, 0.55, 'dual_shell', false, 'none', 1)
+    ore('aurora_emerald', 0.38, 1.14, 2.93, 0.53, 'tide_flash', false, 'geode', 2)
+    ore('honey_citrine', -2.51, 1.07, 3.61, 0.39, 'night_only', false, 'none', 1)
+    ore('prism_quartz', 2.41, 1.29, 4.58, 0.41, 'day_only', false, 'none', 1)
+    ore('aurora_emerald', -1.32, 1.24, 5.23, 0.54, 'tide_flash', false, 'dusty_relic', 3)
   }
+  const secretWall: SecretWallSpec = {
+    center: polar(0.85, 0.98, 1.65),
+    radius: 0.42,
+    rewardKind: sky ? 'dusty_relic' : 'geode',
+    alcoveCenter: polar(0.85, 1.12, 1.85),
+  }
+  c.secret(true)
+    .paint(sky ? [0x5d6a94, 0x30395c] : [0x6e8589, 0x394d56])
+    .pose(secretWall.center[0], secretWall.center[1], secretWall.center[2], 0.12, 0.25, 0.85)
+    .stone(0.56, 0.54, 0.24, 5)
+    .secret(false)
+
   const material = HandcraftedCelRockShader(theme, true)
+  material.uniforms.uSecretCenter!.value.fromArray(secretWall.center)
   material.uniforms.uFogRange!.value.set(1.55, sky ? 9.8 : 8.3)
   if (!sky) material.uniforms.uFogColor!.value.setRGB(0.86, 0.738, 0.558)
   const wall = new T.Mesh(c.geometry(), material)
@@ -247,5 +264,13 @@ export function verticalCavern(theme: VerticalTheme) {
     material.uniforms.uPhaseShift!.value = shift
     skyPlane.material.uniforms.uPhaseShift!.value = shift
   }
-  return Object.assign(root, { sites, state: gems.state, phase: gems.phase, setLightPhase })
+  return Object.assign(root, {
+    sites,
+    state: gems.state,
+    phase: gems.phase,
+    buried: gems.buried,
+    secretWall,
+    secretUniform: material.uniforms.uSecretWall!.value as T.Vector4,
+    setLightPhase,
+  })
 }

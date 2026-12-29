@@ -15,6 +15,10 @@ export const output = `
   #include <colorspace_fragment>
 `
 export const clock = { value: 0 }
+/** Shared pure-shader Sonar exploration wave uniforms (0 extra DrawCalls, 0 GC) */
+export const sonarOrigin = { value: new T.Vector3(0, 1.4, 0) }
+export const sonarRadius = { value: 0 }
+export const sonarAlpha = { value: 0 }
 export function randomSource(seed: number) {
   return () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
@@ -72,6 +76,13 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
       uFitting: { value: 0 },
       uSkin: { value: 0 },
       uPhaseShift: { value: 0 },
+      uDust: { value: 0 },
+      uLanternLit: { value: -1 },
+      uSecretWall: { value: new T.Vector4(1, 0, 0, 0) },
+      uSecretCenter: { value: new T.Vector3(0, 0, -2.5) },
+      uSonarOrigin: sonarOrigin,
+      uSonarRadius: sonarRadius,
+      uSonarAlpha: sonarAlpha,
       uLightDir: { value: new T.Vector3(-0.49, 0.82, 0.34).normalize() },
       uRimColor: { value: display(p.sun) },
       uFogColor: { value: display(p.fog) },
@@ -81,9 +92,11 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
       #include <morphtarget_pars_vertex>
       attribute vec3 pigment, shade;
       attribute float ao;
-      uniform float uFitting, uSkin;
+      uniform float uFitting, uSkin, uTime, uLanternLit;
+      uniform vec4 uSecretWall;
+      uniform vec3 uSecretCenter;
       varying vec3 vWorld, vWorldNormal, uLitColor, uShadowTint;
-      varying float vVertexAO;
+      varying float vVertexAO, vSecretWall;
       varying vec2 vPaint;
       void main(){
         vec3 p=position, n=normal;
@@ -93,10 +106,26 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
             n+=getMorph(gl_VertexID,i,1).xyz*morphTargetInfluences[i];
           }
         #endif
+        // Secret cracked wall vertices are tagged via ao <= -1.5 (encoded without extra vertex attributes).
+        float isSecret=step(ao,-1.5);
+        vSecretWall=isSecret;
+        float cleanAO=isSecret>.5?max(0.,-ao-2.0):ao;
+        if(isSecret>.5){
+          float collapse=uSecretWall.w;
+          float hitFlash=uSecretWall.y;
+          vec3 rel=p-uSecretCenter;
+          if(collapse>.001){
+            float fall=collapse*collapse;
+            p=uSecretCenter+rel*(1.-collapse*.96)+vec3(sign(rel.x)*collapse*.32,-fall*1.15,collapse*.42);
+            if(collapse>.98) p=vec3(0.,-50.,0.);
+          }else if(hitFlash>.01){
+            p+=vec3(sin(uTime*110.),cos(uTime*91.),0.)*hitFlash*.042;
+          }
+        }
         vPaint=vec2(dot(position,vec3(1.,.28,.6)),dot(position,vec3(-.14,1.,.64)));
         vWorld=(modelMatrix*vec4(p,1.)).xyz;
         vWorldNormal=normalize(vec3(vec4(normalMatrix*n,0.)*viewMatrix));
-        vVertexAO=ao;
+        vVertexAO=cleanAO;
         uLitColor=pigment;
         uShadowTint=shade;
         // Upgrade the bindings in place without adding a mesh or a material.
@@ -104,6 +133,11 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
            (uFitting<0. && abs(position.y-.118)<.016)){
           uLitColor=vec3(.99,.847,.48);
           uShadowTint=vec3(.66,.415,.194);
+        }
+        // Physical diegetic lantern bulb core (marked via cleanAO < -0.5) switches warmly between Day & Night.
+        if(uLanternLit>-.5 && cleanAO<-.5){
+          uLitColor=mix(vec3(.36,.52,.72),vec3(1.,.91,.58),uLanternLit);
+          uShadowTint=uLitColor;
         }
         // V2 Cosmetic Skins (uSkin: 0=Timber Explorer, 1=Gilded Starlight, 2=Mithril Frost, 3=Aurora Prism)
         if(uSkin>.5 && uSkin<1.5){
@@ -121,11 +155,13 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
     `,
     fragmentShader: `
       uniform sampler2D brushNoise;
-      uniform vec3 uLightDir, uRimColor, uFogColor;
-      uniform float uBrushStrength, uOpacity, uStrike,uCrystal,uTime,uPhaseShift,uSkin;
+      uniform vec3 uLightDir, uRimColor, uFogColor, uSonarOrigin;
+      uniform float uBrushStrength, uOpacity, uStrike,uCrystal,uTime,uPhaseShift,uSkin,uDust,uLanternLit;
+      uniform float uSonarRadius, uSonarAlpha;
+      uniform vec4 uSecretWall;
       uniform vec2 uFogRange;
       varying vec3 vWorld, vWorldNormal, uLitColor, uShadowTint;
-      varying float vVertexAO;
+      varying float vVertexAO, vSecretWall;
       varying vec2 vPaint;
       void main(){
         float brush=texture2D(brushNoise,vPaint*1.72).r;
@@ -142,6 +178,35 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
         float rim=pow(1.0-clamp(dot(vWorldNormal,viewDir),0.,1.),3.2)*smoothstep(0.1,0.7,wrapped);
         vec3 skinRim=uSkin>2.5?mix(vec3(.5,.95,.88),vec3(.82,.65,1.),.5+.5*sin(uTime*2.1+vPaint.y*5.)):uSkin>1.5?vec3(.78,.92,1.):uSkin>.5?vec3(1.,.88,.52):uRimColor;
         col+=skinRim*rim*(uSkin>.5?0.3:0.22)+n*1.35;
+        // Stage A: Ancient archaeology clay-dust coating (uDust: 1.0 -> 0.0 as player brushes relic clean!).
+        if(uDust>.005){
+          float grain=texture2D(brushNoise,vPaint*3.2+vec2(.17,.31)).r;
+          float dustMask=smoothstep(1.-uDust-.24,1.-uDust+.18,grain*.78+.22*wrapped);
+          vec3 dustTone=mix(vec3(.38,.36,.35),vec3(.62,.58,.52),band1*.7+band2*.3);
+          col=mix(col,dustTone,clamp(dustMask*uDust*1.08,0.,0.95));
+        }
+        // Stage A: Breakable Secret Wall hairline cracks & treasure-alcove glow leaking behind!
+        if(vSecretWall>.5 && uSecretWall.w<.98){
+          float dmg=clamp(1.-uSecretWall.x,0.,1.);
+          float sonarGlow=uSecretWall.z;
+          float c1=abs(sin(vPaint.x*6.2+vPaint.y*4.1+sin(vPaint.y*9.5)*.45));
+          float c2=abs(sin(vPaint.x*4.4-vPaint.y*7.3+cos(vPaint.x*8.2)*.38));
+          float crackW=.07+.15*dmg+.09*sonarGlow;
+          float fissure=max(1.-smoothstep(.0,crackW,c1),1.-smoothstep(.0,crackW*.85,c2));
+          float pulse=.68+.32*sin(uTime*4.2+vPaint.y*3.5);
+          vec3 secretHue=mix(vec3(.45,.92,.95),vec3(1.,.84,.44),.45+.45*sin(uTime*2.1+vPaint.x*4.));
+          float seamGlow=fissure*(.24+.62*dmg+.68*sonarGlow)*pulse;
+          col=mix(col,secretHue,clamp(seamGlow,0.,.92));
+          col=mix(col,vec3(1.,.96,.82),clamp(uSecretWall.y*.78+sonarGlow*rim*.72,0.,.92));
+        }
+        // Stage A: Pure-shader Sonar spherical wave sweep across cave walls (0 extra DrawCalls).
+        if(uSonarAlpha>.005){
+          float dist=length(vWorld-uSonarOrigin);
+          float band=exp(-abs(dist-uSonarRadius)*8.5)*uSonarAlpha;
+          float wake=smoothstep(.65,0.,uSonarRadius-dist)*step(dist,uSonarRadius)*.18*uSonarAlpha;
+          vec3 waveCol=mix(vec3(.42,.92,.96),vec3(1.,.88,.52),vSecretWall);
+          col=mix(col,waveCol,clamp(band*.74+wake,0.,.84));
+        }
         if(uPhaseShift>.01){
           // Night phase tint: cool bioluminescent indigo shadow shift while keeping colored lightness >= 16%.
           col=mix(col,col*vec3(.68,.78,.96)+vec3(.04,.06,.11),uPhaseShift*.62);
@@ -162,6 +227,10 @@ export function HandcraftedCelRockShader(theme: CaveTheme = 'sunlit_canyon', fog
           }
           float wave=.52+.28*cos(vPaint.x*94.+uStrike*10.);
           col=mix(col,tint*.55+vec3(.47),uStrike*(wave+.17));
+        }
+        if(uLanternLit>-.5 && vVertexAO>-.5){
+          // Subtle warm glow spill onto brass lantern cage when lit (Day) vs cool sheen when off (Night).
+          col+=mix(vec3(.04,.08,.12),vec3(.14,.1,.04),uLanternLit)*(.35+uStrike*.65);
         }
         vec3 fogTint=uPhaseShift>.01?mix(uFogColor,vec3(.24,.32,.46),uPhaseShift*.55):uPhaseShift<-.01?mix(uFogColor,vec3(.78,.84,.86),(-uPhaseShift)*.52):uFogColor;
         gl_FragColor=vec4(vVertexAO<0.?uLitColor:mix(col,fogTint,haze),uOpacity);

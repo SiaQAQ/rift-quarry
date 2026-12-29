@@ -1,33 +1,41 @@
 import * as T from 'three'
-import { clock, output } from './HandcraftedCelRockShader'
+import { clock, output, sonarOrigin, sonarRadius, sonarAlpha } from './HandcraftedCelRockShader'
 import { GEM_IDS } from '../types/contracts'
 
 export const nodeStates = () => Array.from({ length: 8 }, () => new T.Vector4(0, 0, 1, 0))
 export const nodePhases = () => Array.from({ length: 8 }, () => new T.Vector4(0, 1, 0, 0))
+/** x=buriedCrust (0..1), y=sonarHighlight (0..1), z=rarityTier (0..3), w=tugTension (0..1) */
+export const nodeBuried = () => Array.from({ length: 8 }, () => new T.Vector4(0, 0, 0, 0))
 export const nodeTransform = `
   uniform float uTime;
   attribute float aNodeIndex;
   attribute vec3 aNodeCenter;
   uniform vec4 uNodeState[8];
   uniform vec4 uNodePhase[8];
-  vec3 moveNode(vec3 p,vec4 state,vec4 phase){
-    vec3 shake=vec3(sin(uTime*99.),cos(uTime*83.),0.)*state.y;
+  uniform vec4 uNodeBuried[8];
+  vec3 moveNode(vec3 p,vec4 state,vec4 phase,vec4 buried){
+    vec3 shake=vec3(sin(uTime*99.),cos(uTime*83.),0.)*(state.y+buried.w*.038);
     float squash=state.x*(.18*cos((1.-state.x)*8.)+.05);
     float vis=mix(.46,1.,phase.y);
-    float surge=1.+.1*phase.w*step(3.5,phase.x);
-    vec3 impact=vec3(1.+squash*.76,1.-squash,1.+squash*.51)*vis*surge;
+    float buryScale=mix(1.,.64,buried.x);
+    float surge=1.+.1*phase.w*step(3.5,phase.x)+.08*buried.w*sin(uTime*26.);
+    vec3 impact=vec3(1.+squash*.76,1.-squash,1.+squash*.51)*vis*buryScale*surge;
     return aNodeCenter+(p-aNodeCenter)*state.z*impact+shake;
   }
 `
 
 // Each stone carries its own local coordinates, including in the batched cave.
-export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
+export function HeroCrystalShader(state = nodeStates(), phase = nodePhases(), buried = nodeBuried()) {
   return new T.ShaderMaterial({
     name: 'HeroCrystalShader',
     uniforms: {
       uTime: clock,
       uNodeState: { value: state },
       uNodePhase: { value: phase },
+      uNodeBuried: { value: buried },
+      uSonarOrigin: sonarOrigin,
+      uSonarRadius: sonarRadius,
+      uSonarAlpha: sonarAlpha,
       uMineralTint: { value: new T.Vector4(1, 1, 1, 0) },
       uShiny: { value: 0 },
     },
@@ -40,16 +48,18 @@ export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
       #endif
       varying vec3 vWorld, N, p, facets;
       varying vec3 vHit;
-      varying vec4 vPhase;
+      varying vec4 vPhase, vBuried;
       varying float gem,alpha,vShiny;
       void main(){
         vec4 state=uNodeState[int(aNodeIndex)];
         vec4 ph=uNodePhase[int(aNodeIndex)];
+        vec4 bur=uNodeBuried[int(aNodeIndex)];
         float glow=step(2.,state.w)*(.105+.07*sin(uTime*2.8))+step(1.,mod(state.w,2.))*.36;
         vHit=vec3(state.x,fract(state.w),glow);
         vPhase=ph;
+        vBuried=bur;
         mat3 basis=mat3(modelMatrix);
-        vec3 local=moveNode(position,state,ph);
+        vec3 local=moveNode(position,state,ph,bur);
         gem=kind;
         alpha=1.;
         vShiny=0.;
@@ -60,6 +70,7 @@ export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
           vHit=vec3(0.,0.,min(1.,aLoot.y)*.35);
           vShiny=step(1.5,aLoot.y);
           vPhase=vec4(0.,1.,0.,0.);
+          vBuried=vec4(0.,0.,0.,0.);
           alpha=aLoot.z;
         #endif
         #ifdef BEACON
@@ -88,9 +99,10 @@ export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
     fragmentShader: `
       varying vec3 vWorld, N, p, facets;
       varying vec3 vHit;
-      varying vec4 vPhase;
+      varying vec4 vPhase, vBuried;
       varying float gem,alpha,vShiny;
-      uniform float uTime, uShiny;
+      uniform float uTime, uShiny, uSonarRadius, uSonarAlpha;
+      uniform vec3 uSonarOrigin;
       uniform vec4 uMineralTint;
       float hash(vec2 p){
         vec3 p3=fract(p.xyx*vec3(.1031,.103,.0973));
@@ -204,6 +216,28 @@ export function HeroCrystalShader(state = nodeStates(), phase = nodePhases()) {
         }
         col=mix(col,vec3(1.,.986,.97),clamp(.42*glint+.38*fres+.15*seam+spark,0.,1.));
         float fissure=1.-smoothstep(.006,.026,abs(p.x+.21*p.y+.078*sin(p.y*13.)+.02*sin(p.y*32.)));
+        // Stage A: Buried matte rock-crust cloak + Sonar X-ray rarity contour + Tug-of-War tension glow!
+        float buriedAmt=vBuried.x;
+        float sonarLit=vBuried.y;
+        float rarity=vBuried.z;
+        float tug=vBuried.w;
+        vec3 rarityCol=rarity>2.5?vec3(1.,.84,.38):rarity>1.5?vec3(.82,.56,1.):rarity>.5?vec3(.44,.94,.96):vec3(.62,.92,.78);
+        if(buriedAmt>.02){
+          vec3 crust=mix(vec3(.28,.35,.44),vec3(.48,.56,.62),smoothstep(.25,.75,f));
+          float leak=fissure*(.25+.75*sonarLit+(1.-buriedAmt)*.55);
+          col=mix(col,crust,buriedAmt*(.86-leak*.55));
+          col=mix(col,rarityCol,clamp(leak*.82+sonarLit*(.38*fres+.32*seam),0.,.92));
+        }else if(sonarLit>.01){
+          col=mix(col,rarityCol,clamp(sonarLit*(.34*fres+.22*seam),0.,.75));
+        }
+        if(uSonarAlpha>.005){
+          float sBand=exp(-abs(length(vWorld-uSonarOrigin)-uSonarRadius)*8.5)*uSonarAlpha;
+          col=mix(col,rarityCol,clamp(sBand*.82,0.,.88));
+        }
+        if(tug>.02){
+          float tugPulse=.55+.45*sin(uTime*16.+p.y*8.);
+          col=mix(col,mix(vec3(.42,.96,.98),vec3(1.,.84,.42),tug),clamp(tug*(.42+.38*fres)*tugPulse,0.,.88));
+        }
         float crack=vHit.y*(.66*fissure+.36*seam);
         col=mix(col,vec3(1.,.985,.88),min(.94,vHit.x*.99+crack+vHit.z*(.63+.67*fres)));
         gl_FragColor=vec4(clamp(col,.05,1.),alpha);

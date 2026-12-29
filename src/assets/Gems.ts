@@ -1,6 +1,6 @@
 import * as T from 'three'
 import { GEM_IDS, type GemId, type Vec3Tuple } from '../types/contracts'
-import { HeroCrystalShader, nodeTransform, nodeStates, nodePhases } from '../shaders/HeroCrystalShader'
+import { HeroCrystalShader, nodeTransform, nodeStates, nodePhases, nodeBuried } from '../shaders/HeroCrystalShader'
 import { clock, randomSource } from '../shaders/HandcraftedCelRockShader'
 
 type Cut = [height: number, width: number, twist: number]
@@ -8,6 +8,7 @@ type Cut = [height: number, width: number, twist: number]
 export class Gems {
   readonly state = nodeStates()
   readonly phase = nodePhases()
+  readonly buried = nodeBuried()
   private index = 0
   private center: Vec3Tuple = [0, 0, 0]
   private indices: number[] = []
@@ -143,7 +144,7 @@ export class Gems {
     geo.setAttribute('aNodeIndex', new T.Float32BufferAttribute(this.indices, 1))
     geo.setAttribute('aNodeCenter', new T.Float32BufferAttribute(this.centers, 3))
     geo.computeVertexNormals()
-    const root = new T.Mesh(geo, HeroCrystalShader(this.state, this.phase))
+    const root = new T.Mesh(geo, HeroCrystalShader(this.state, this.phase, this.buried))
     if (this.glints.length) {
       const dots = new T.BufferGeometry()
       dots.setAttribute('position', new T.Float32BufferAttribute(this.glints, 3))
@@ -154,7 +155,12 @@ export class Gems {
           dots,
           new T.ShaderMaterial({
             name: 'Crystal flares',
-            uniforms: { uTime: clock, uNodeState: { value: this.state }, uNodePhase: { value: this.phase } },
+            uniforms: {
+              uTime: clock,
+              uNodeState: { value: this.state },
+              uNodePhase: { value: this.phase },
+              uNodeBuried: { value: this.buried },
+            },
             transparent: true,
             blending: T.AdditiveBlending,
             depthWrite: false,
@@ -165,10 +171,11 @@ export class Gems {
           void main(){
             vec4 state=uNodeState[int(aNodeIndex)];
             vec4 ph=uNodePhase[int(aNodeIndex)];
-            float isLive=mix(.15,1.,ph.y);
-            pulse=pow(.5+.5*sin(uTime*2.8+float(gl_VertexID)*4.3),3.)*state.z*isLive*(1.+.35*ph.w);
-            vTint=ph.x>1.5&&ph.x<2.5?vec3(.62,.98,1.):ph.x>3.5?vec3(.78,1.,.9):vec3(1.,.95,.81);
-            gl_Position=projectionMatrix*modelViewMatrix*vec4(moveNode(position,state,ph),1.);
+            vec4 bur=uNodeBuried[int(aNodeIndex)];
+            float isLive=mix(.15,1.,ph.y)*mix(1.,.12+bur.y*.95,bur.x);
+            pulse=pow(.5+.5*sin(uTime*2.8+float(gl_VertexID)*4.3),3.)*state.z*isLive*(1.+.35*ph.w+.45*bur.y);
+            vTint=bur.y>.2?vec3(.56,.98,1.):ph.x>1.5&&ph.x<2.5?vec3(.62,.98,1.):ph.x>3.5?vec3(.78,1.,.9):vec3(1.,.95,.81);
+            gl_Position=projectionMatrix*modelViewMatrix*vec4(moveNode(position,state,ph,bur),1.);
             if(state.z<=0.)gl_Position=vec4(2.,2.,2.,1.);
             gl_PointSize=9.+pulse*24.;
           }

@@ -1,9 +1,15 @@
 import * as T from 'three'
 import { critters } from '../assets/Critters'
 import { type CritterState, type GemId, type ToolTier } from '../types/contracts'
-import type { CritterShieldKind, CritterSpeciesId, LightPhase } from '../types/contracts-v2'
+import {
+  V3_STAGE_A_CONFIG,
+  type CritterShieldKind,
+  type CritterSpeciesId,
+  type LightPhase,
+  type ThiefState,
+} from '../types/contracts-v2'
 import { CRITTER_BY_ID } from './CollectionCatalog'
-import { CRITTER_AIM_COSINE, insideCone, type GrapplePulse } from './GrapplePulse'
+import { CRITTER_AIM_COSINE, insideCone, type GrapplePulse, type LooseGem } from './GrapplePulse'
 import { Ink, type ImpactBatch } from './ImpactBatch'
 
 export const BAT_COUNT = 2,
@@ -66,18 +72,53 @@ export class EnergyOrb {
   travelDist = 1
 }
 
+/** V3 Stage A: Light-Shy Thief Critter reusing swarm.spiders InstancedMesh (0 extra DrawCalls!) */
+export class ThiefCritter {
+  state: ThiefState = 'hidden'
+  readonly position = new T.Vector3()
+  readonly retreatAnchor = new T.Vector3()
+  readonly normal = new T.Vector3(0, 0, 1)
+  stolenGem: LooseGem | null = null
+  stunTimer = 0
+  age = 0
+  flash = 0
+  size = 0.145
+  spawnCooldown = 4.5
+}
+
+/** V3 Stage A: Miniature Golden Treasure Bat popping out of 10% Geode surprises (0 extra DrawCalls!) */
+export class GeodeTreasureBat {
+  active = false
+  readonly position = new T.Vector3()
+  readonly center = new T.Vector3()
+  age = 0
+  duration: number = V3_STAGE_A_CONFIG.GEODE_BAT_DURATION_SECONDS
+  flash = 0
+  size = 0.115
+}
+
 // All creatures live in the room. One preallocated instance stream per kind,
 // independent of the clipped aperture and the number still alive.
+// Extra capacity slots render CompanionGuide + Geode Golden Bat (in bats)
+// and Light-Shy Thief Critter (in spiders) with strictly 0 extra DrawCalls!
 export class CritterSwarm {
   readonly root = new T.Group()
-  readonly bats = critters('crystal_bat', BAT_COUNT)
-  readonly spiders = critters('crystal_spider', SPIDER_COUNT)
+  readonly bats = critters('crystal_bat', BAT_COUNT + 2, BAT_COUNT)
+  readonly spiders = critters('crystal_spider', SPIDER_COUNT + 1, SPIDER_COUNT)
   readonly stock = Array.from({ length: BAT_COUNT + SPIDER_COUNT }, (_, i) => new Creature(i))
   readonly shots = Array.from({ length: 4 }, () => new Shot())
   readonly orbs = Array.from({ length: 4 }, () => new EnergyOrb())
+  readonly thief = new ThiefCritter()
+  readonly geodeBat = new GeodeTreasureBat()
   lightPhase: LightPhase = 'night'
   /** Workshop T3+ doubles reward loot on parried orb KO! */
   parryBonusDrops = false
+  private companionVisible = false
+  private readonly companionPos = new T.Vector3()
+  private readonly companionLook = new T.Vector3()
+  private companionScale = 0.088
+  private companionFlip = 0
+  private companionFlash = 0
   private pivot = new T.Object3D()
   private anchor = new T.Vector3()
   private normal = new T.Vector3()
@@ -103,6 +144,8 @@ export class CritterSwarm {
   onOrbParried: ((at: T.Vector3) => void) | null = null
   onOrbDodged: (() => void) | null = null
   onOrbHitPlayer: (() => void) | null = null
+  onThiefEvent: ((kind: 'spawned' | 'stole' | 'stunned' | 'captured' | 'escaped', at: T.Vector3) => void) | null = null
+  onGeodeBatCaught: ((at: T.Vector3) => void) | null = null
 
   constructor() {
     this.root.add(this.bats, this.spiders)
@@ -110,8 +153,18 @@ export class CritterSwarm {
     this.root.visible = false
   }
 
+  /** Provide live CompanionGuide transform so it shares the bats InstancedMesh with 0 extra DrawCalls! */
+  setCompanionVisual(visible: boolean, pos: T.Vector3, lookAt: T.Vector3, scale: number, flip = 0, flash = 0) {
+    this.companionVisible = visible
+    this.companionPos.copy(pos)
+    this.companionLook.copy(lookAt)
+    this.companionScale = scale
+    this.companionFlip = flip
+    this.companionFlash = flash
+    if (visible) this.root.visible = true
+  }
+
   clear() {
-    this.root.visible = false
     this.focus = null
     this.count = this.cooldown = this.combo = this.busy = 0
     for (let i = 0; i < this.stock.length; i++) this.stock[i]!.alive = false
@@ -120,10 +173,108 @@ export class CritterSwarm {
       this.orbs[i]!.active = false
       this.orbs[i]!.source = null
     }
+    this.clearStageAExtras()
+    this.root.visible = this.companionVisible
+  }
+
+  clearStageAExtras() {
+    this.thief.state = 'hidden'
+    this.thief.stolenGem = null
+    this.thief.stunTimer = 0
+    this.thief.spawnCooldown = 4.5
+    this.geodeBat.active = false
+  }
+
+  /** Spawn the 10% Geode Easter Egg miniature Golden Treasure Bat circling in the living room for 5s! */
+  spawnGeodeTreasureBat(origin: T.Vector3, eye: T.Vector3) {
+    this.root.visible = true
+    this.eye.copy(eye)
+    this.geodeBat.active = true
+    this.geodeBat.age = 0
+    this.geodeBat.flash = 1
+    this.geodeBat.duration = V3_STAGE_A_CONFIG.GEODE_BAT_DURATION_SECONDS
+    this.geodeBat.center.copy(origin)
+    this.geodeBat.position.copy(origin)
+  }
+
+  /** Spawn a sneaky Light-Shy Thief Critter creeping out from the dark cave rim to steal a loose gem. */
+  spawnThief(portalCenter: T.Vector3, portalNormal: T.Vector3, targetGem: LooseGem): boolean {
+    if (this.thief.state !== 'hidden') return false
+    this.root.visible = true
+    this.thief.state = 'sneaking'
+    this.thief.age = 0
+    this.thief.stunTimer = 0
+    this.thief.flash = 0.5
+    this.thief.stolenGem = targetGem
+    this.thief.normal.copy(portalNormal).normalize()
+    this.thief.retreatAnchor.copy(portalCenter).addScaledVector(this.thief.normal, -0.55)
+    this.thief.position.copy(portalCenter).addScaledVector(this.thief.normal, 0.14)
+    this.thief.position.y = Math.max(0.28, portalCenter.y - 0.32)
+    this.onThiefEvent?.('spawned', this.thief.position)
+    return true
+  }
+
+  /** Triggered the moment lights turn ON (Day ☀): flashes and stuns an active Thief Critter for 3.0s! */
+  flashStunThief(): boolean {
+    if (this.thief.state !== 'sneaking' && this.thief.state !== 'fleeing') return false
+    this.thief.state = 'stunned'
+    this.thief.stunTimer = V3_STAGE_A_CONFIG.THIEF_STUN_SECONDS
+    this.thief.flash = 1
+    this.onThiefEvent?.('stunned', this.thief.position)
+    return true
+  }
+
+  /** Rescue stolen gem & burst bonus treasure stash when player yanks or smashes the Thief Critter! */
+  captureThief(g: GrapplePulse): boolean {
+    if (this.thief.state === 'hidden') return false
+    const at = this.temp.copy(this.thief.position)
+    if (this.thief.stolenGem && this.thief.stolenGem.active) {
+      this.thief.stolenGem.home.copy(at)
+      this.thief.stolenGem.home.y = Math.max(0.45, at.y + 0.15)
+    }
+    this.thief.stolenGem = null
+    this.thief.state = 'hidden'
+    this.thief.stunTimer = 0
+    this.thief.spawnCooldown = 14
+    // Burst the thief's hidden rare treasure stash right into the living room!
+    this.facing.subVectors(this.eye, at)
+    if (this.facing.lengthSq() < 0.01) this.facing.set(0, 0, 1)
+    this.facing.normalize()
+    const bonus = Math.min(4, Math.max(0, g.available))
+    if (bonus > 0) {
+      g.scatter('nebula_amethyst', at, at, this.facing, 0.42, bonus, false, 2.4, true, false)
+    }
+    this.onThiefEvent?.('captured', at)
+    return true
+  }
+
+  /** Catch/swat the 10% Geode Golden Treasure Bat -> explodes into a shimmering gem rain! */
+  catchGeodeBat(g: GrapplePulse): boolean {
+    if (!this.geodeBat.active) return false
+    const at = this.temp.copy(this.geodeBat.position)
+    this.geodeBat.active = false
+    this.facing.subVectors(this.eye, at)
+    if (this.facing.lengthSq() < 0.01) this.facing.set(0, 0, 1)
+    this.facing.normalize()
+    const rainA = Math.min(4, Math.max(0, g.available))
+    if (rainA > 0) g.scatter('nebula_amethyst', at, at, this.facing, 0.48, rainA, false, 2.4, true, true)
+    const rainB = Math.min(4, Math.max(0, g.available))
+    if (rainB > 0) g.scatter('honey_citrine', at, at, this.facing, 0.56, rainB, false, 2.4, true, true)
+    this.onGeodeBatCaught?.(at)
+    return true
+  }
+
+  aimThief(ray: T.Ray): boolean {
+    return this.thief.state !== 'hidden' && insideCone(ray, this.thief.position, CRITTER_AIM_COSINE)
+  }
+
+  aimGeodeBat(ray: T.Ray): boolean {
+    return this.geodeBat.active && insideCone(ray, this.geodeBat.position, CRITTER_AIM_COSINE)
   }
 
   setLightPhase(phase: LightPhase) {
     this.lightPhase = phase
+    if (phase === 'day') this.flashStunThief()
   }
 
   isShieldActive(c: Creature): boolean {
@@ -402,6 +553,136 @@ export class CritterSwarm {
     mesh.setMatrixAt(mesh.count++, this.pivot.matrix)
   }
 
+  private updateStageAExtras(dt: number, g: GrapplePulse, ray: T.Ray | null, held: boolean) {
+    // 1. Companion Star-Sprite instance inside swarm.bats (0 extra DrawCall!)
+    if (this.companionVisible && this.bats.count < BAT_COUNT + 2) {
+      const slot = this.bats.count
+      this.pivot.up.set(0, 1, 0)
+      this.pivot.position.copy(this.companionPos)
+      this.pivot.lookAt(this.companionLook)
+      if (this.companionFlip > 0.001) this.pivot.rotateX(this.companionFlip)
+      this.pivot.scale.setScalar(this.companionScale)
+      this.bats.geometry.attributes.aMood!.setXYZ(slot, this.companionFlash, 0.25, 9.1)
+      this.bats.geometry.attributes.aShield!.setXY(slot, -1, this.companionFlash > 0.2 ? 0.55 : 0.18)
+      this.bats.geometry.attributes.aSpecies!.setX(slot, 4)
+      this.pivot.updateMatrix()
+      this.bats.setMatrixAt(this.bats.count++, this.pivot.matrix)
+    }
+
+    // 2. Geode 10% Golden Treasure Bat circling in living room for 5s!
+    if (this.geodeBat.active && this.bats.count < BAT_COUNT + 2) {
+      const gb = this.geodeBat
+      gb.age += dt
+      gb.flash = Math.max(0, gb.flash - dt * 3.5)
+      if (gb.age >= gb.duration) {
+        gb.active = false
+      } else {
+        const a = gb.age * 4.4
+        gb.position.set(
+          gb.center.x + Math.sin(a) * 0.42,
+          gb.center.y + 0.12 + Math.sin(a * 1.9) * 0.14,
+          gb.center.z + Math.cos(a) * 0.28,
+        )
+        const slot = this.bats.count
+        this.pivot.up.set(0, 1, 0)
+        this.pivot.position.copy(gb.position)
+        this.pivot.lookAt(this.eye)
+        this.pivot.rotateZ(0.28 * Math.sin(gb.age * 11))
+        this.pivot.scale.setScalar(gb.size)
+        this.bats.geometry.attributes.aMood!.setXYZ(slot, gb.flash, 0.7, 4.7)
+        this.bats.geometry.attributes.aShield!.setXY(slot, -1, 0.45)
+        this.bats.geometry.attributes.aSpecies!.setX(slot, 3)
+        this.pivot.updateMatrix()
+        this.bats.setMatrixAt(this.bats.count++, this.pivot.matrix)
+
+        if (held && ray && this.aimGeodeBat(ray)) {
+          this.catchGeodeBat(g)
+        }
+      }
+    }
+
+    // 3. Light-Shy Thief Critter inside swarm.spiders (0 extra DrawCall!)
+    const th = this.thief
+    if (th.state !== 'hidden' && this.spiders.count < SPIDER_COUNT + 1) {
+      th.age += dt
+      th.flash = Math.max(0, th.flash - dt * 3.2)
+      if (th.state === 'sneaking') {
+        const gem = th.stolenGem
+        if (!gem || !gem.active || gem.lane >= 0) {
+          th.state = 'hidden'
+          th.stolenGem = null
+        } else {
+          this.temp.subVectors(gem.position, th.position)
+          const dist = this.temp.length()
+          if (dist < 0.14) {
+            th.state = 'fleeing'
+            this.onThiefEvent?.('stole', th.position)
+          } else {
+            th.position.addScaledVector(this.temp.normalize(), Math.min(dist, dt * 0.62))
+          }
+        }
+      } else if (th.state === 'fleeing') {
+        this.temp.subVectors(th.retreatAnchor, th.position)
+        const dist = this.temp.length()
+        if (dist < 0.15 || th.age > 9.5) {
+          if (th.stolenGem && th.stolenGem.active && th.stolenGem.lane < 0) {
+            th.stolenGem.active = false
+            g.activeCount = Math.max(0, g.activeCount - 1)
+          }
+          th.stolenGem = null
+          th.state = 'hidden'
+          th.spawnCooldown = 14
+          this.onThiefEvent?.('escaped', th.position)
+        } else {
+          th.position.addScaledVector(this.temp.normalize(), Math.min(dist, dt * 0.44))
+          if (th.stolenGem && th.stolenGem.active && th.stolenGem.lane < 0) {
+            th.stolenGem.position.copy(th.position)
+            th.stolenGem.position.y += 0.12
+            th.stolenGem.home.copy(th.stolenGem.position)
+          }
+        }
+      } else if (th.state === 'stunned') {
+        th.stunTimer -= dt
+        // Drops/holds gem right beside stunned thief so left-hand tug rescues + bursts stash!
+        if (th.stolenGem && th.stolenGem.active && th.stolenGem.lane < 0) {
+          th.stolenGem.position.copy(th.position)
+          th.stolenGem.position.y += 0.13 + 0.02 * Math.sin(th.age * 14)
+          th.stolenGem.home.copy(th.stolenGem.position)
+        }
+        if (th.stunTimer <= 0) {
+          th.state = 'fleeing'
+        }
+      }
+
+      if (th.state !== 'hidden') {
+        const slot = this.spiders.count
+        this.pivot.up.set(0, 1, 0)
+        this.pivot.position.copy(th.position)
+        this.pivot.lookAt(this.eye)
+        if (th.state === 'stunned') {
+          // Clutching head shaking rapidly while flash-stunned!
+          this.pivot.rotateZ(0.32 * Math.sin(th.age * 28))
+          this.pivot.rotateX(-0.35)
+        } else {
+          this.pivot.rotateZ(0.18 * Math.sin(th.age * 11))
+        }
+        this.pivot.scale.setScalar(th.size * (th.state === 'stunned' ? 0.92 : 1))
+        this.spiders.geometry.attributes.aMood!.setXYZ(
+          slot,
+          th.state === 'stunned' ? 0.45 + 0.35 * Math.sin(th.age * 18) : th.flash,
+          th.state === 'stunned' ? 1 : 0.4,
+          th.age * 3.1,
+        )
+        this.spiders.geometry.attributes.aShield!.setXY(slot, th.state === 'stunned' ? -1 : 1, th.state === 'stunned' ? 0.72 : 0.35)
+        this.spiders.geometry.attributes.aSpecies!.setX(slot, 5)
+        this.pivot.updateMatrix()
+        this.spiders.setMatrixAt(this.spiders.count++, this.pivot.matrix)
+      }
+    } else if (th.spawnCooldown > 0) {
+      th.spawnCooldown = Math.max(0, th.spawnCooldown - dt)
+    }
+  }
+
   private fire(c: Creature, muzzle: T.Vector3, tier: ToolTier) {
     for (let i = 0; i < this.shots.length; i++) {
       const bolt = this.shots[i]!
@@ -517,6 +798,7 @@ export class CritterSwarm {
       const c = this.stock[i]!
       if (c.alive) this.motion(dt, c, i)
     }
+    this.updateStageAExtras(dt, g, ray, held)
     this.bats.instanceMatrix.needsUpdate = this.spiders.instanceMatrix.needsUpdate = true
     this.bats.geometry.attributes.aMood!.needsUpdate =
       this.spiders.geometry.attributes.aMood!.needsUpdate = true
@@ -566,6 +848,20 @@ export class CritterSwarm {
           this.focus.shield === 'shadow_shield' ? -1 : 1,
           0.02,
         )
+      }
+    }
+    if (this.geodeBat.active) {
+      fx.add(Ink.shield, this.geodeBat.position, 0.16, 0.92, 1, 0.016)
+    }
+    if (this.thief.state !== 'hidden') {
+      if (this.thief.state === 'stunned') {
+        // Spinning golden stun stars halo above the flash-stunned Thief Critter!
+        this.temp.copy(this.thief.position)
+        this.temp.y += 0.16
+        fx.add(Ink.shield, this.temp, 0.17, 0.98, 1, 0.018)
+        fx.add(Ink.aim, this.thief.position, 0.19, 0.92, time * 5.2, 0.016)
+      } else {
+        fx.add(Ink.critter, this.thief.position, 0.17, 0.85, time * 2.4, 0.016)
       }
     }
     for (let i = 0; i < this.stock.length; i++) {

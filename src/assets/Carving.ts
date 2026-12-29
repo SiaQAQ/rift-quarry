@@ -18,6 +18,11 @@ export class Carving {
   private shade = new T.Color()
   private transform = new T.Matrix4()
   private rand = randomSource(14)
+  private secretTag = false
+  secret(on: boolean) {
+    this.secretTag = on
+    return this
+  }
   pose(x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
     this.transform.makeRotationFromEuler(new T.Euler(rx, ry, rz, 'ZYX')).setPosition(x, y, z)
     return this
@@ -33,7 +38,8 @@ export class Carving {
       this.pigments.push(this.lit.r * gain, this.lit.g * gain, this.lit.b * gain)
       this.shadows.push(this.shade.r * gain, this.shade.g * gain, this.shade.b * gain)
     }
-    this.ao.push(aoA, aoB, aoC)
+    if (this.secretTag) this.ao.push(-2 - Math.max(0, aoA), -2 - Math.max(0, aoB), -2 - Math.max(0, aoC))
+    else this.ao.push(aoA, aoB, aoC)
   }
   // Loft elliptical sections along Y. Angle tilts a section about Z (finger curl).
   loft(

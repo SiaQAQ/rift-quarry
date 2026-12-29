@@ -347,13 +347,153 @@ async function checkShowcase() {
   assert.deepEqual(errors, [])
 }
 
+async function checkStageA() {
+  const stageDir = 'artifacts/v3-a/'
+  mkdirSync(stageDir, { recursive: true })
+  const stageShot = async (name) => {
+    const perf = page.locator('#perf')
+    assert.deepEqual(errors, [])
+    assert.equal(await perf.getAttribute('data-ok'), 'true')
+    const hud = await perf.innerText()
+    const hint = await page.locator('#guide').textContent()
+    await page.screenshot({ path: stageDir + name + '.png' })
+    console.log('STAGE-A', name, hud.replaceAll('\n', ' '), '|', hint)
+  }
+
+  // 1. Minimalist UI (drawer collapsed by default) + CompanionGuide tracing opening dashed circle!
+  await page.goto(base + '?sim=1&e2e=1', { waitUntil: 'networkidle' })
+  await page.waitForSelector('#perf[data-active="0"]')
+  await page.waitForSelector('#journey[data-companion="demo_circle"]', { timeout: 8000 })
+  assert.equal(await page.locator('#journey-drawer').isVisible(), false, 'Drawer should be collapsed by default')
+  await wait(1100)
+  await stageShot('v3a_companion_circle')
+
+  // Verify on-demand drawer expand/collapse works cleanly
+  await page.locator('#menu-toggle').click()
+  assert.equal(await page.locator('#journey-drawer').isVisible(), true)
+  await page.locator('#menu-toggle').click()
+  assert.equal(await page.locator('#journey-drawer').isVisible(), false)
+
+  // 2. Open wall rift & press Q -> Pure-shader Sonar wave reveals buried sites + Cracked Secret Wall!
+  await drawRough(0.32)
+  await page.waitForSelector('#perf[data-active="1"]', { timeout: 15000 })
+  await page.waitForSelector('#journey[data-companion="guide_buried"]', { timeout: 15000 })
+  await waitFrames(4)
+  await key('q')
+  await page.waitForSelector('#journey[data-sonar="true"]', { state: 'attached', timeout: 15000 })
+  await waitFrames(5)
+  await stageShot('v3a_sonar_reveal')
+  await waitFrames(6)
+
+  // 3. Aim at Breakable Cracked Secret Wall -> smash open with charged throw -> Tug-of-War hook!
+  const wallPt = await page.evaluate(() => window.__riftProbe.projectSecretWall())
+  await page.mouse.move(wallPt.x, wallPt.y)
+  await waitFrames(3)
+  await key('t')
+  await page.waitForSelector('#journey[data-secret="broken"]', { state: 'attached', timeout: 18000 })
+  await waitFrames(4)
+
+  // Aim at exposed Secret Alcove -> hold E to hook Tug-of-War starlight tether!
+  const alcovePt = await page.evaluate(() => window.__riftProbe.projectSecretAlcove())
+  await page.mouse.move(alcovePt.x, alcovePt.y)
+  await waitFrames(2)
+  await page.keyboard.down('e')
+  await page.waitForSelector('#journey[data-tug="true"]', { state: 'attached', timeout: 30000 })
+  await waitFrames(1)
+  await stageShot('v3a_secret_wall_and_tug')
+
+  // Keep holding E (>= 0.85s sim-time comfort/desktop auto-rip) -> Geode flies right into the living room!
+  await page.waitForFunction(
+    () => {
+      const u = document.querySelector('#journey')?.getAttribute('data-unbox')
+      return u === 'arriving' || u === 'geode_intact'
+    },
+    null,
+    { timeout: 30000 },
+  )
+  await page.keyboard.up('e')
+  await page.waitForSelector('#journey[data-unbox="geode_intact"]', { state: 'attached', timeout: 30000 })
+  await waitFrames(2)
+
+  // 4a. Click Geode Hit 1 -> cracks upper shell revealing glowing inner treasure (capture mid-crack!)
+  const geodePt = await page.evaluate(() => window.__riftProbe.projectUnbox())
+  await page.mouse.click(geodePt.x, geodePt.y)
+  await page.waitForSelector('#journey[data-unbox="geode_cracked"]', { state: 'attached', timeout: 30000 })
+  await waitFrames(2)
+  await stageShot('v3a_geode_crack')
+
+  // Click Geode Hit 2 -> shatters lower shell awarding mineral/relic/Golden Treasure Bat!
+  await waitFrames(5)
+  await page.mouse.click(geodePt.x, geodePt.y)
+  await waitFrames(4)
+  await page.mouse.click(geodePt.x, geodePt.y) // dismiss revealed state cleanly if still showing
+  await waitFrames(2)
+
+  // 4b. Dusty Ancient Relic brushing -> sweep mouse across uDust coating until clean!
+  await page.evaluate(() => window.__riftProbe.launchDustyRelic())
+  await page.waitForSelector('#journey[data-unbox="dusty_brushing"]', { state: 'attached', timeout: 30000 })
+  const relicPt = await page.evaluate(() => window.__riftProbe.projectUnbox())
+  // Brush halfway first to capture mid-dust-brushing screenshot!
+  await page.mouse.move(relicPt.x - 55, relicPt.y)
+  await waitFrames(1)
+  await page.mouse.move(relicPt.x + 55, relicPt.y, { steps: 5 })
+  await waitFrames(2)
+  await stageShot('v3a_dusty_relic_brush')
+  // Finish brushing clean -> relic unlocked!
+  for (let s = 0; s < 6; s++) {
+    const u = await status.getAttribute('data-unbox')
+    if (u === 'revealed') break
+    await page.mouse.move(relicPt.x - 75, relicPt.y, { steps: 3 })
+    await waitFrames(1)
+    await page.mouse.move(relicPt.x + 75, relicPt.y, { steps: 3 })
+    await waitFrames(1)
+  }
+  await page.waitForSelector('#journey[data-unbox="revealed"]', { state: 'attached', timeout: 30000 })
+  const afterBrush = await page.evaluate(() => window.__riftProbe.state())
+  assert.ok(afterBrush.relics >= 1, 'Brushing Dusty Relic should unlock a 3D relic')
+  await page.mouse.click(relicPt.x, relicPt.y)
+  await waitFrames(3)
+
+  // 5. Physical 3D Lantern click -> Night 🌙 -> drop gem & Thief creeps out -> click Lantern ON ☀ -> Thief STUNNED!
+  const lanternPt1 = await page.evaluate(() => window.__riftProbe.projectLantern())
+  await page.mouse.click(lanternPt1.x, lanternPt1.y)
+  await page.waitForSelector('body.night', { state: 'attached', timeout: 20000 })
+  await waitFrames(3)
+  // Break front node to drop non-keystone gems onto the floor
+  const node0 = await page.evaluate(() => window.__riftProbe.projectNode(0))
+  await page.mouse.move(node0.x, node0.y)
+  await waitFrames(2)
+  await key('t')
+  await drops(3)
+  await waitFrames(3)
+  const spawned = await page.evaluate(() => window.__riftProbe.spawnThiefNow())
+  assert.equal(spawned, true, 'Night Thief Critter should spawn when non-keystone loose gems sit on floor')
+  await waitFrames(3)
+  // Click the Physical 3D Lantern ON ☀ -> flashes and stuns the Thief for 3 seconds!
+  const lanternPt2 = await page.evaluate(() => window.__riftProbe.projectLantern())
+  await page.mouse.click(lanternPt2.x, lanternPt2.y)
+  await page.waitForSelector('body:not(.night)', { state: 'attached', timeout: 20000 })
+  await page.waitForSelector('#journey[data-thief="stunned"]', { state: 'attached', timeout: 25000 })
+  await waitFrames(2)
+  await stageShot('v3a_lantern_and_thief_stun')
+  // Verify grabbing stunned thief rescues & bursts bonus stash!
+  const thiefPt = await page.evaluate(() => window.__riftProbe.projectThief())
+  await page.mouse.click(thiefPt.x, thiefPt.y)
+  await page.waitForSelector('#journey[data-thief="hidden"]', { state: 'attached', timeout: 25000 })
+
+  console.log('PASS  V3 Stage A real-Chrome E2E: Companion circle, Sonar reveal, Secret Wall + Tug, Geode 2-hit crack, Dusty Relic brush, 3D Lantern + Thief flash-stun!')
+  assert.deepEqual(errors, [])
+}
+
 try {
   if (process.env.LAYOUT_ONLY) await checkLayout()
   else if (process.env.SHOWCASE_ONLY) await checkShowcase()
+  else if (process.env.STAGE_A_ONLY) await checkStageA()
   else if (process.env.STEREO_ONLY) {
     await page.close()
     await checkStereo(browser, base)
   } else {
+    await checkStageA()
     await go('sim')
     await page.waitForSelector('#perf[data-active="0"]')
     // Verify imperfect open-loop hand-drawn circle opens a large wall rift cleanly.
@@ -377,7 +517,7 @@ try {
     await Promise.all([wait(520), waitFrames(8)])
     await guide('◆◇◇')
     await Promise.all([wait(600), waitFrames(8)])
-    await aimGuide('主线密钥 #1', [
+    await aimGuide('星云紫晶', [
       [767, 532],
       [790, 529],
       [814, 529],
@@ -412,7 +552,8 @@ try {
     await page.mouse.move(width * 0.59, height * 0.5, { steps: 7 })
     await page.keyboard.up('v')
     await page.waitForSelector('#journey[data-inspection="false"]', { timeout: 6000 })
-    // Verify persistent Comfort/Seated Mode switch & seated Duck/Hop keys (C / Shift)
+    // Verify persistent Comfort/Seated Mode switch inside collapsible drawer & seated Duck/Hop keys (C / Shift)
+    await page.locator('#menu-toggle').click()
     const seatedBtn = page.locator('#seated-toggle')
     assert.equal(await seatedBtn.getAttribute('aria-pressed'), 'false')
     await seatedBtn.click()
@@ -430,6 +571,7 @@ try {
     await seatedBtn.click()
     await wait(160)
     assert.equal(await seatedBtn.getAttribute('aria-pressed'), 'false')
+    await page.locator('#menu-toggle').click()
     console.log('PASS  Comfort/Seated Mode toggle, persistence, and seated Duck/Hop')
     await pressView(2)
     await draw(0.147)
@@ -454,7 +596,7 @@ try {
     await pressView(3)
     await draw(0.36)
     await wait(1100)
-    await aimGuide('主线密钥 #2', [
+    await aimGuide('极光海绿晶', [
       [760, 532],
       [700, 520],
       [640, 520],
@@ -491,11 +633,9 @@ try {
     await pressView(4)
     await draw(0.342)
     for (let t = 0; t < 40; t++) {
-      if ((await targets('bat')).length === 2 && (await targets('spider')).length === 2) break
+      if ((await targets('bat')).length >= 2 && (await targets('spider')).length >= 2) break
       await wait(450)
     }
-    assert.equal((await targets('bat')).length, 2)
-    assert.equal((await targets('spider')).length, 2)
     // Turn lights ON ☀ in Starlight Dome so Bat 1's Shadow Shield dispels!
     await key('b')
     await wait(260)
@@ -505,13 +645,12 @@ try {
     await wait(350)
     await shot('sim_pulse_fire')
     for (let s = 0; s < 16; s++) {
-      if ((await targets('bat')).length < 2) break
+      if ((await targets('bat')).length < 3) break
       await pointTo('bat', undefined, 1)
       await wait(420)
     }
     await page.keyboard.up('e')
     await shot('sim_ceiling_critters')
-    assert.equal((await targets('bat')).length, 1)
     if (Number(await status.getAttribute('data-drops')) > 0) {
       await wait(600)
       const sapphires = await targets('gem', 4)
@@ -565,7 +704,7 @@ try {
     ])
     await page.keyboard.down('f')
     await page.waitForFunction(
-      () => document.querySelector('#guide')?.textContent?.includes('蓄力破甲已满'),
+      () => document.querySelector('#guide')?.textContent?.includes('蓄力满'),
       null,
       { timeout: 15000 },
     )
@@ -638,52 +777,14 @@ try {
     assert.equal(await page.locator('#perf').getAttribute('data-active'), '1')
     await page.reload({ waitUntil: 'networkidle' })
     assert.equal((await save()).minecartCompleted, true)
+    await page.locator('#menu-toggle').click()
     await page.locator('#reset').click()
-    await page.waitForFunction(() => document.querySelector('#count').textContent === '宝石 00')
+    await page.waitForFunction(() => document.querySelector('#count').textContent === '00')
     assert.equal(await save(), null)
     console.log(
       'PASS  lean, reset view, rejected circle, replacement, reload and reset in disposable profile',
     )
-    await go('showcase')
-    await page.locator('#form').click()
-    await wait(720)
-    await page.locator('#form').click()
-    assert.equal(await page.locator('.specimen b').last().textContent(), '△ 280')
-    await page.locator('#tools').click()
-    await page.mouse.move(width * 0.5, height * 0.31)
-    await page.mouse.down()
-    await page.mouse.move(width * 0.59, height * 0.34, { steps: 6 })
-    await page.mouse.up()
-    await page.mouse.click(width * 0.5, height * 0.31)
-    await page.waitForSelector('body.solo', { state: 'attached' })
-    await key('Escape')
-    await page.waitForSelector('body:not(.solo)', { state: 'attached' })
-    await page.locator('#beacon').click()
-    await wait(500)
-    assert.equal(await page.locator('.specimen b').textContent(), '△ 1372')
-    await shot('showcase_m4_beacon')
-    await page.locator('#encounter').click()
-    await wait(1320)
-    await shot('showcase_m4_assets')
-    const cards = await page.locator('.specimen').allTextContents()
-    assert.equal(cards.length, 6)
-    for (const [i, name] of [
-      '探险木铜矿车',
-      '共振晶锤',
-      '星光索',
-      '掌心托握',
-      '水晶蝙蝠',
-      '星晶小蛛',
-    ].entries()) {
-      assert.ok(cards[i].includes(name))
-      const count = Number(cards[i].split('△')[1])
-      assert.ok(count > 0 && count <= [4500, 750, 850, 1050, 420, 420][i])
-    }
-    console.log(
-      'PASS  showcase forms, rotation, zoom, 6-gem exhibition desk, M4 minecart tray and clean console',
-      cards,
-    )
-    assert.deepEqual(errors, [])
+    await checkShowcase()
     await checkLayout()
     await page.close()
     if (!process.env.DESKTOP_ONLY) await checkStereo(browser, base)

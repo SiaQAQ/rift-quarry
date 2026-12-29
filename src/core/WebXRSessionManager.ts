@@ -75,6 +75,7 @@ export class WebXRSessionManager {
     if (this.mode !== 'mr_passthrough' && this.mode !== 'vr_cathedral') return
     this.mode = inCathedral ? 'vr_cathedral' : 'mr_passthrough'
     this.renderer.setClearAlpha(inCathedral ? 1 : 0)
+    this.game?.setCathedralActive(inCathedral)
     if (inCathedral) {
       this.stroke.cancel()
       this.stroke.guide.visible = false
@@ -505,8 +506,15 @@ export class WebXRSessionManager {
       this.camera,
       0,
       this.virtualBody,
+      false,
+      grab && !!this.game?.mine.grapple.tugHooked,
     )
-    if (tracked && !this.source && this.game && (this.game.mine.right >= 0 || swing))
+    if (
+      tracked &&
+      !this.source &&
+      this.game &&
+      (this.game.mine.right >= 0 || this.game.unbox.active || this.game.lantern.hovered || swing)
+    )
       this.stroke.cursor.visible = false
     void this.worldPos
     void this.worldQuat

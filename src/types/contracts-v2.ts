@@ -530,3 +530,81 @@ export function createInitialAdventureSaveV2(v1: AdventureSaveV1 = createInitial
     seatedMode: false,
   }
 }
+
+// ============================================================================
+// V3 Stage A Types & Config: Sonar, Hit-Stop, Buried Sites, Secret Wall,
+// Tug-of-War, RoomUnboxBench (Geode + Dusty Relic), Physical Lantern,
+// Light-Shy Thief Critter & CompanionGuide
+// ============================================================================
+
+/** 客厅开箱台物品类型：神秘晶洞（两锤敲开）或 尘封古物（挥手拂尘） */
+export type UnboxKind = 'geode' | 'dusty_relic'
+
+/** 客厅开箱台生命周期阶段 */
+export type UnboxPhase =
+  | 'idle'
+  | 'arriving'
+  | 'geode_intact'
+  | 'geode_cracked'
+  | 'dusty_brushing'
+  | 'revealed'
+
+/** 客厅寻宝小星灵行为态 */
+export type CompanionState =
+  | 'demo_circle'
+  | 'guide_buried'
+  | 'guide_unbox'
+  | 'guide_lantern'
+  | 'happy_pet'
+  | 'fetch_gem'
+  | 'idle_orbit'
+
+/** 怕光偷矿小影灵行为态 */
+export type ThiefState = 'hidden' | 'sneaking' | 'fleeing' | 'stunned'
+
+/** 埋藏原石藏品类型 */
+export type BuriedDepositKind = 'none' | 'ore' | 'geode' | 'dusty_relic'
+
+/** 客厅开箱结果快照 */
+export interface UnboxRewardInfo {
+  readonly kind: 'mineral' | 'relic' | 'treasure_bat'
+  readonly label: string
+  readonly mineralId: MineralId | null
+  readonly relicId: RelicId | null
+  readonly isShiny: boolean
+  readonly isCrown: boolean
+}
+
+/** V3 Stage A 核心手感参数常量 */
+export const V3_STAGE_A_CONFIG = {
+  /** 左扳机/右键短按区分阈值（秒）：< 0.22s 发声呐，长按极速磁吸涡流 */
+  SONAR_TAP_MAX_SECONDS: 0.22,
+  /** 声呐波扩散速度（m/s）与最大探测距离（m） */
+  SONAR_SPEED: 5.4,
+  SONAR_MAX_RADIUS: 7.6,
+  /** 声呐透视高亮隐藏轮廓持续时间（秒） */
+  SONAR_REVEAL_SECONDS: 3.5,
+  /** 声呐冷却时长（秒） */
+  SONAR_COOLDOWN_SECONDS: 0.85,
+  /** 命中矿脉/岩壳/晶洞局部顿帧时长（秒：35–45ms） */
+  HIT_STOP_ORE_SECONDS: 0.038,
+  HIT_STOP_SHELL_SECONDS: 0.044,
+  /** VR 拔河猛拽位移阈值（m）与舒适/桌面蓄满张力时长（s） */
+  TUG_PULL_BACK_METERS: 0.16,
+  TUG_PULL_SPEED_THRESHOLD: 0.85,
+  TUG_COMFORT_HOLD_SECONDS: 0.85,
+  /** 拔出原石飞入玩家客厅正前方的悬停距离（m） */
+  UNBOX_HOVER_DISTANCE: 0.65,
+  /** 晶洞开箱概率分布：70% 稀有/金冠/闪光矿物，20% 古代遗物，10% 黄金财宝蝠彩蛋 */
+  GEODE_MINERAL_CHANCE: 0.7,
+  GEODE_RELIC_CHANCE: 0.2,
+  GEODE_BAT_CHANCE: 0.1,
+  /** 晶洞蹦出的迷你黄金财宝蝠客厅盘旋时长（秒） */
+  GEODE_BAT_DURATION_SECONDS: 5.0,
+  /** 偷矿小影灵被开灯闪晕定身时长（秒） */
+  THIEF_STUN_SECONDS: 3.0,
+  /** 物理提灯和晶洞两半石壳单眼三角面上限 */
+  MAX_LANTERN_TRIANGLES: 120,
+  MAX_GEODE_SHELL_TRIANGLES: 140,
+} as const
+

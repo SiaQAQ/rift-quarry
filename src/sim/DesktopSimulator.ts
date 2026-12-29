@@ -27,6 +27,7 @@ export class DesktopSimulator {
   private down = new T.Vector2()
   private travel = 0
   private badge = false
+  private stageATap = false
   private tabletop = false
   private consoleHit = new T.Vector3()
   private rest = 0
@@ -119,6 +120,7 @@ export class DesktopSimulator {
     canvas.onpointerdown = (e) => {
       if (!this.enabled || this.modalOpen || this.pointer !== -1) return
       this.tabletop = false
+      this.stageATap = false
       if (!aim(e)) return
       if (e.button === 2) {
         canvas.setPointerCapture(e.pointerId)
@@ -137,6 +139,15 @@ export class DesktopSimulator {
       this.mouseCharge = 0
       this.badge = hitsDeskPlaque(this.ray.ray)
       if (this.badge) return
+      // Direct living-room tactile targets (Geode / Dusty Relic / Physical Lantern / Companion) never start a circle stroke!
+      if (
+        game.unbox.active ||
+        game.lantern.hitsRay(this.ray.ray) ||
+        game.companion.hitsRay(this.ray.ray)
+      ) {
+        this.stageATap = true
+        return
+      }
       this.tabletop =
         this.mode === 1 &&
         game.engine.canOpenSurface('desk') &&
@@ -164,7 +175,7 @@ export class DesktopSimulator {
           this.mouseCharging = false
           this.mouseCharge = 0
         }
-        if (!this.badge) stroke.add(this.point)
+        if (!this.badge && !this.stageATap) stroke.add(this.point)
       }
     }
     canvas.onpointerup = (e) => {
@@ -180,6 +191,8 @@ export class DesktopSimulator {
       this.mouseCharge = 0
       if (this.badge) {
         if (tap && hitsDeskPlaque(this.ray.ray)) game.activateDeskBadge(() => stroke.toggle())
+      } else if (this.stageATap) {
+        if (tap) game.manual(this.ray.ray, false, true, false)
       } else if (tap && !this.tabletop) {
         stroke.cancel()
         if (game.hitsStarGate(this.ray.ray) && this.minecart?.start()) {
@@ -195,6 +208,7 @@ export class DesktopSimulator {
       } else stroke.cancel()
       this.pointer = -1
       this.tabletop = false
+      this.stageATap = false
       stroke.cursor.visible = false
     }
     canvas.onpointercancel = () => this.cancel()
@@ -243,18 +257,21 @@ export class DesktopSimulator {
         this.onHotkey?.('gallery')
         return
       }
+      if (e.code === 'KeyQ' && !stroke.active && !game.inspecting && !game.unbox.active) {
+        game.triggerSonar()
+      }
       if (/^Digit[1-4]$/.test(e.code)) choose(Number(e.code.slice(-1)))
       if (e.code === 'Enter' && game.starGateReady && this.minecart?.start()) return
       // T = instant power armor-piercing boomerang throw shortcut
       if (e.code === 'KeyT' && !stroke.active && !game.inspecting) game.manual(this.ray.ray, true, true, true)
-      // F / Space: tap = light boomerang throw, hold >= 0.4s (T1 & T2) = golden armor-piercing throw!
-      if (e.code === 'KeyF' || e.code === 'Space') {
+      // F / Space: tap = light boomerang throw (or Geode crack), hold >= 0.4s = golden armor-piercing throw!
+      if ((e.code === 'KeyF' || e.code === 'Space') && !game.mine.grapple.tugHooked) {
         if (!stroke.active && !game.inspecting && !this.charging) {
           this.charging = e.code
           this.charge = 0
         }
       }
-      if (e.code === 'KeyV' && !game.canInspect) game.message('先用左手极速涡流收集一颗宝石或遗物再赏玩')
+      if (e.code === 'KeyV' && !game.canInspect) game.message('先吸宝再赏玩', 2.0)
       if (e.code === 'KeyD') {
         this.dHold = 0
         this.rightward = this.keys.has('KeyW') || this.keys.has('KeyS')
@@ -291,7 +308,7 @@ export class DesktopSimulator {
     this.mouseCharging = false
     this.mouseCharge = 0
     this.dHold = this.pointer = -1
-    this.pull = this.tabletop = this.badge = false
+    this.pull = this.tabletop = this.badge = this.stageATap = false
     this.stroke.cancel()
   }
 
@@ -384,16 +401,10 @@ export class DesktopSimulator {
     }
 
     // Desktop body-motion / Comfort Seated shortcuts:
-    // C / Ctrl = Duck; Shift = Light Hop; Q / A / D = Side Lean Dodge; W + off-axis = Peek!
+    // C / Ctrl = Duck; Shift = Light Hop; A / D = Side Lean Dodge; W + off-axis = Peek! (Q = Sonar pulse!)
     this.virtualBody.duck = k.has('KeyC') || k.has('ControlLeft') || k.has('ControlRight')
     this.virtualBody.hop = k.has('ShiftLeft') || k.has('ShiftRight')
-    this.virtualBody.lean = k.has('KeyQ')
-      ? -1
-      : k.has('KeyA')
-        ? -1
-        : k.has('KeyD') && this.rightward
-          ? 1
-          : 0
+    this.virtualBody.lean = k.has('KeyA') ? -1 : k.has('KeyD') && this.rightward ? 1 : 0
     this.virtualBody.peek = k.has('KeyW') && (Math.abs(this.eye.x) > 0.2 || k.has('KeyA') || k.has('KeyD'))
 
     if (!this.stroke.active && !this.badge && !inspecting) {
@@ -489,6 +500,8 @@ export class DesktopSimulator {
       c,
       totalCharge,
       this.virtualBody,
+      true,
+      k.has('Space') && this.game.mine.grapple.tugHooked,
     )
     this.turn = 0
   }

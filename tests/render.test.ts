@@ -11,6 +11,8 @@ import { triangles } from '../src/assets/Carving'
 import { Gems } from '../src/assets/Gems'
 import { buildAllRelicMeshes } from '../src/assets/Relics'
 import { PrivateGallery } from '../src/assets/PrivateGallery'
+import { DiegeticLantern } from '../src/assets/DiegeticLantern'
+import { RoomUnboxBench } from '../src/gameplay/RoomUnboxBench'
 
 it('keeps explicit allocations out of the application frame loop and tracked updates', () => {
   const paths: Record<string, string[]> = {
@@ -38,8 +40,19 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'playFinaleChord',
       'playPortalOpen',
       'pulseDrawStroke',
+      'playSonarPulse',
+      'playSonarEcho',
+      'playRockShellCrack',
+      'playTugTension',
+      'playTugRip',
+      'playGeodeCrack',
+      'playDustBrush',
+      'playLanternClick',
+      'playThiefEvent',
+      'playCompanionChirp',
     ],
     'assets/Equipment': ['cradle'],
+    'assets/DiegeticLantern': ['update', 'mountNearPortal', 'hide', 'setLightPhase', 'nudge', 'hitsRay', 'checkHandSlap'],
     'core/PerfBudgetHUD': ['record'],
     'spatial/Stroke': ['add', 'update', 'cancel', 'setGuideTint'],
     'spatial/FreehandCircleRecognizer': ['appendPoint', 'reset', 'classify'],
@@ -65,6 +78,18 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'syncSnap',
     ],
     'gameplay/LightPhaseTide': ['update', 'configure', 'setPhase', 'togglePhase', 'reset', 'triggerFlipNow', 'snapshot', 'syncSnap'],
+    'gameplay/RoomUnboxBench': [
+      'update',
+      'reset',
+      'launch',
+      'hitsRay',
+      'strikeGeode',
+      'applyDustBrush',
+      'interactWithHand',
+      'spawnDustPuff',
+      'drawInk',
+    ],
+    'gameplay/CompanionGuide': ['update', 'reset', 'celebrate', 'hitsRay', 'findStrayGem', 'drawInk'],
     'gameplay/QuarryPlay': [
       'update',
       'connect',
@@ -74,9 +99,24 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'launch',
       'returnWall',
       'loadCavern',
+      'triggerSonar',
+      'slapLantern',
+      'setCathedralActive',
+      'spawnThiefNow',
       'onHit',
       'onCatch',
       'onChargeReady',
+      'onSonarPulse',
+      'onSonarEcho',
+      'onRockShellCrack',
+      'onTugTensionTick',
+      'onThiefEvent',
+      'onGeodeBatCaught',
+      'onGeodeCrack',
+      'onDustStroke',
+      'onTreasureBatBurst',
+      'onCompanionChirp',
+      'onCompanionStarBurst',
       'onPhaseEvent',
       'onCustomThrow',
       'onNodeStruck',
@@ -109,6 +149,7 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
     'gameplay/CritterSwarm': [
       'update',
       'updateOrbs',
+      'updateStageAExtras',
       'motion',
       'deploy',
       'draw',
@@ -116,7 +157,16 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'impact',
       'applyDamage',
       'clear',
+      'clearStageAExtras',
+      'setCompanionVisual',
+      'spawnGeodeTreasureBat',
+      'spawnThief',
+      'flashStunThief',
+      'captureThief',
+      'catchGeodeBat',
       'aim',
+      'aimThief',
+      'aimGeodeBat',
       'setLightPhase',
       'isShieldActive',
       'findParryableOrb',
@@ -126,6 +176,16 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
     ],
     'gameplay/ResonanceMining': [
       'update',
+      'updateSonar',
+      'triggerSonar',
+      'findBestHiddenTarget',
+      'findAimedTugDeposit',
+      'markDepositPulled',
+      'setDepositTugTension',
+      'aimSecretWall',
+      'strikeSecretWall',
+      'impactSecretWall',
+      'spawnRockChips',
       'focus',
       'aim',
       'place',
@@ -148,7 +208,18 @@ it('keeps explicit allocations out of the application frame loop and tracked upd
       'syncUniforms',
       'refresh',
     ],
-    'gameplay/GrapplePulse': ['update', 'aim', 'scatter', 'release', 'surfaceDrops', 'insideCone'],
+    'gameplay/GrapplePulse': [
+      'update',
+      'aim',
+      'scatter',
+      'release',
+      'surfaceDrops',
+      'insideCone',
+      'hookTug',
+      'updateTug',
+      'releaseTug',
+      'collectDirect',
+    ],
     'gameplay/HarvestEffects': ['update', 'instance', 'inspect', 'star', 'collect', 'launch', 'drawInk'],
     'gameplay/ImpactBatch': ['begin', 'add', 'flush'],
     'gameplay/BoomerangThrow': ['update', 'pose', 'launch', 'reset'],
@@ -318,7 +389,18 @@ describe('single-pass aperture', () => {
 })
 it('has no inverted hull, outlines, real-time shadow casters or black shading', () => {
   const gallery = new PrivateGallery()
-  const props = new T.Group().add(glove('left'), glove('right'), hammer(), grapple(), gallery.root, ...buildAllRelicMeshes())
+  const lantern = new DiegeticLantern()
+  const unbox = new RoomUnboxBench()
+  const props = new T.Group().add(
+    glove('left'),
+    glove('right'),
+    hammer(),
+    grapple(),
+    gallery.root,
+    lantern.mesh,
+    unbox.shellMesh,
+    ...buildAllRelicMeshes(),
+  )
   for (const root of [scene, props])
     root.traverse((o) => {
       if (!(o instanceof T.Mesh)) return
